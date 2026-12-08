@@ -15,9 +15,9 @@ REQUIREMENTS
 This is early software: expect missing features and differences from the
 original game. Report them at https://github.com/YuriPlanet/vera20k/issues
 
-Official downloads are at https://vera20k.org and
-https://github.com/YuriPlanet/vera20k-shell/releases. To verify the APK's
-build provenance, run: gh attestation verify <apk> --repo YuriPlanet/vera20k-shell
+Official Android APKs are at https://github.com/YuriPlanet/vera20k-shell/releases.
+To verify the APK's build provenance, run:
+gh attestation verify <apk> --repo YuriPlanet/vera20k-shell
 
 Copyright 2026 Halvor Nikolai Rusten and VERA20k contributors.
 VERA20k's source code is licensed under the GNU General Public License version 3

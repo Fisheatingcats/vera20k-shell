@@ -3,8 +3,12 @@ name: Android release APK
 # The official Android APK for an engine release: built from this repository
 # and the engine (YuriPlanet/vera20k) at engine_ref, signed with the official
 # certificate, attested, and published as a release of this repository.
-# Run it by hand after the engine's own Release workflow has tagged the build:
+# Run it by hand after the engine's own Release workflow has published the build:
 #   gh workflow run android-release.yml -f engine_ref=v0.4.8
+# engine_ref must be the tag of a published engine release whose commit is on
+# the engine's main, so the official key only ever signs reviewed engine code.
+# A dev build's tag gives a pre-release; a stable tag gives a draft, published
+# by hand once its APK has been tested on a device (android/README.md).
 # A pull request checks the same packaging and signing path against engine main
 # with a disposable certificate and publishes nothing.
 on:
@@ -18,11 +22,7 @@ on:
     paths:
       - '.github/workflows/android-release.yml'
       - '.github/workflows/android-apk.yml'
-      - 'android/release/**'
-      - 'android/app/build.gradle.kts'
-      - 'android/vera-activity/build.gradle.kts'
-      - 'android/settings.gradle.kts'
-      - 'android/scripts/build-native.sh'
+      - 'android/**'
 
 permissions:
   contents: read
@@ -47,20 +47,38 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check the engine release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENGINE_REF: ${{ inputs.engine_ref }}
+        run: |
+          set -euo pipefail
+          [[ $ENGINE_REF =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9]{8}-[0-9]{6})?$ ]] \
+            || { echo "::error::engine_ref must be an engine release tag (vX.Y.Z or vX.Y.Z-YYYYMMDD-HHMMSS)"; exit 1; }
+          gh release view "$ENGINE_REF" -R YuriPlanet/vera20k --json isDraft --jq '.isDraft == false' | grep -qx true \
+            || { echo "::error::$ENGINE_REF is not a published release of YuriPlanet/vera20k"; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: YuriPlanet/vera20k
-          ref: ${{ inputs.engine_ref || 'main' }}
+          ref: ${{ inputs.engine_ref && format('refs/tags/{0}', inputs.engine_ref) || 'main' }}
           path: engine
           persist-credentials: false
       - name: Identify this build
         id: names
         env:
+          GH_TOKEN: ${{ github.token }}
           ENGINE_REF: ${{ inputs.engine_ref }}
         run: |
           set -euo pipefail
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("engine/Cargo.toml", "rb"))["package"]["version"])')
           engine_commit=$(git -C engine rev-parse HEAD)
+          if [[ -n ${ENGINE_REF:-} ]]; then
+            # The tag's commit must be on the engine's main: identical to it or behind it.
+            status=$(gh api "repos/YuriPlanet/vera20k/compare/main...$engine_commit" --jq .status)
+            [[ $status == identical || $status == behind ]] \
+              || { echo "::error::$ENGINE_REF ($engine_commit) is not on the engine's main ($status)"; exit 1; }
+          fi
           # A dev build's tag carries its UTC build stamp; reuse it, so the APK's
           # versionCode orders with that build. Anything else is stamped now.
           if [[ ${ENGINE_REF:-} =~ ^v[0-9]+\.[0-9]+\.[0-9]+-([0-9]{8}-[0-9]{6})$ ]]; then
@@ -120,6 +138,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Install the build tools apk.py runs
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;36.1.0"'
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: android-unsigned
@@ -175,8 +195,10 @@ jobs:
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
           set -euo pipefail
-          flags=()
-          [[ $PRERELEASE == true ]] && flags+=(--prerelease) || flags+=(--latest)
+          # A dev build's APK is a pre-release. A stable one stays a draft until
+          # the maintainer has tested it on a device and publishes it.
+          flags=(--draft)
+          [[ $PRERELEASE == true ]] && flags=(--prerelease)
           cat > notes.md <<EOF
           VERA20K $VERSION for Android (64-bit ARM, Android 8.0 or later with Vulkan).
 

@@ -15,7 +15,8 @@ describe how the port works; this file covers building and releasing the app.
 | `tools/` | Launcher-icon generator and on-device regression scripts. |
 
 The engine checkout is found the same way everywhere: `-PveraEngineDir` (Gradle
-only), else `VERA_ENGINE_DIR`, else `vera20k/` beside this repository. Gradle
+only), else `VERA_ENGINE_DIR` (an absolute path), else `vera20k/` beside this
+repository. Gradle
 reads the version from its `Cargo.toml` and the bundled map and terrain from its
 `data/`.
 
@@ -26,7 +27,7 @@ Prerequisites: `platforms;android-36`, `build-tools;36.1.0`,
 JDK 17+ that `JAVA_HOME` and `PATH` agree on. The Gradle wrapper is committed.
 
 ```bash
-export VERA_ENGINE_DIR=/path/to/vera20k      # if it is not ../vera20k
+export VERA_ENGINE_DIR=/absolute/path/to/vera20k   # if it is not ../vera20k
 export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358
 
 # 0. Once per checkout: AGP's debug keystore lives in the checkout
@@ -59,19 +60,28 @@ copy, which removes its app data, including imported game files.
 ## Releasing
 
 The engine's Release workflow builds only the desktop installers. After it has
-tagged a build, release the APK for that tag from here:
+published a build, release the APK for that tag from here:
 
 ```bash
 gh workflow run android-release.yml -R YuriPlanet/vera20k-shell -f engine_ref=v0.4.8
 ```
 
-`android-release.yml` writes the Rust crates' license notices, builds an
-unsigned release APK against the tag's exact commit (`android-apk.yml`), signs
-it in the `android-signing` environment, attests its build provenance and
-publishes it as release `android-v<version>-<stamp>` of this repository (a
-pre-release for an engine dev build's tag). A dev build's tag
-(`vX.Y.Z-YYYYMMDD-HHMMSS`) also supplies the build stamp, from which `apk.py`
-derives the versionCode, so APKs order with the builds they package.
+`engine_ref` must be the tag of a published engine release (`vX.Y.Z`, or a dev
+build's `vX.Y.Z-YYYYMMDD-HHMMSS`) whose commit is on the engine's `main`;
+anything else stops before a build, so the official key only signs reviewed
+engine code. `android-release.yml` then writes the Rust crates' license
+notices, builds an unsigned release APK against the tag's exact commit
+(`android-apk.yml`), signs it in the `android-signing` environment, attests its
+build provenance and creates release `android-v<version>-<stamp>` of this
+repository. A dev build's tag gives a published pre-release, and supplies the
+build stamp from which `apk.py` derives the versionCode, so APKs order with the
+builds they package. A stable tag gives a **draft**: install it over an older
+official build on an ARM64 device (fresh install, game-file import, a match, an
+update that keeps imported files and a save), then publish it with
+`gh release edit <tag> -R YuriPlanet/vera20k-shell --draft=false --latest`.
+
+`android-apk.yml` also runs daily against engine `main`, with a license check
+of the Android crate's dependencies, so a break shows up before a release.
 
 The `android-signing` environment must allow only `main` and hold two secrets:
 `ANDROID_SIGNING_KEYSTORE` (the PKCS#12 keystore, base64, alias `vera20k`) and

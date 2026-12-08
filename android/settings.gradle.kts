@@ -23,11 +23,12 @@ dependencyResolutionManagement {
 
 rootProject.name = "vera20k"
 
-// The engine checkout: -PveraEngineDir, else VERA_ENGINE_DIR, else vera20k/
-// beside this repository. A relative path is taken from this directory.
+// The engine checkout: -PveraEngineDir, else VERA_ENGINE_DIR (either an absolute
+// path), else vera20k/ beside this repository.
 val veraEngineDir: File = (providers.gradleProperty("veraEngineDir").orNull
     ?: providers.environmentVariable("VERA_ENGINE_DIR").orNull)
-    ?.let { File(it).let { dir -> if (dir.isAbsolute) dir else settingsDir.resolve(dir) } }
+    ?.let { File(it) }
+    ?.also { require(it.isAbsolute) { "VERA_ENGINE_DIR / -PveraEngineDir must be an absolute path: $it" } }
     ?.canonicalFile
     ?: settingsDir.resolve("../../vera20k").canonicalFile
 require(veraEngineDir.resolve("android/lib_main/Cargo.toml").isFile) {

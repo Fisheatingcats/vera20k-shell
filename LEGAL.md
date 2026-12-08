@@ -1,7 +1,8 @@
 # Legal
 
 VERA20K's platform shells are part of VERA20K. Their source code is licensed
-under the GNU General Public License version 3 ([LICENSE](LICENSE)), with the
+under the GNU General Public License version 3 ([LICENSE](LICENSE); LICENSE-GPL in
+an app), with the
 same additional terms, online-play rules and trademark notices as the engine;
 see the engine's [LEGAL.md](https://github.com/YuriPlanet/vera20k/blob/main/LEGAL.md).
 An app built from this repository contains the engine and is distributed under

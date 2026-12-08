@@ -5,7 +5,7 @@
 #
 #   android/scripts/build-native.sh [--profile shipping|fast|dev] [--abi arm64-v8a|x86_64]...
 #
-# Env: VERA_ENGINE_DIR  engine checkout (default: vera20k/ beside this repository)
+# Env: VERA_ENGINE_DIR  engine checkout, an absolute path (default: vera20k/ beside this repository)
 #      CARGO_TARGET_DIR Cargo's output, as usual (keep it off a small disk)
 #
 # shipping (the default) is the release recipe: symbols stripped and the
@@ -42,8 +42,9 @@ out=$android/vera-activity/src/main/jniLibs
 cd "$engine"
 # --platform 26 is required, not cosmetic: cpal's AAudio backend links
 # -laaudio, which only exists in the NDK sysroot from API 26.
+# ${a[@]+...}: an empty array is "unbound" to bash 3.2's set -u (macOS).
 cargo ndk "${targets[@]}" --platform 26 -o "$out" build \
-  --locked --profile "$profile" -p vera20k-android "${features[@]}"
+  --locked --profile "$profile" -p vera20k-android ${features[@]+"${features[@]}"}
 # The map-picture helper in a run of its own: built beside the game's library
 # it would get that library's Wasm engine and fonts.
 cargo ndk "${targets[@]}" --platform 26 -o "$out" build \
