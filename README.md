@@ -38,7 +38,7 @@ Comments in the platform code that name paths such as `android/lib_main/…`,
 | iOS | — | Planned |
 | HarmonyOS | — | Planned |
 | Linux on ARM handhelds and boards | — | Planned (the engine's Release already ships a desktop Linux ARM64 AppImage) |
-| Nintendo Switch | — | Planned, outside this repository: its SDK is under NDA and this repository is public |
+| Nintendo Switch | — | Planned. Homebrew code (devkitPro, libnx) can live here; nothing from Nintendo's NDA SDK may, since this repository is public |
 
 ## Building
 
