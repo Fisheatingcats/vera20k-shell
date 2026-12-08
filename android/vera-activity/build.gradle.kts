@@ -58,8 +58,11 @@ android {
     // directory is generated and git-ignored. Every application that embeds this
     // library packages them.
     sourceSets.getByName("main").jniLibs.srcDir("src/main/jniLibs")
-    // The packaged map and terrain live in the engine checkout's data/, two levels up:
-    // relative to this module, not to the Gradle root, which an embedding
-    // project makes its own.
-    sourceSets.getByName("main").assets.srcDirs(file("../../data/Maps"), file("../../data/Terrain"))
+    // The packaged map and terrain live in the engine checkout's data/
+    // (settings.gradle.kts finds the checkout).
+    val veraEngineDir = gradle.extra["veraEngineDir"] as File
+    sourceSets.getByName("main").assets.srcDirs(
+        veraEngineDir.resolve("data/Maps"),
+        veraEngineDir.resolve("data/Terrain"),
+    )
 }

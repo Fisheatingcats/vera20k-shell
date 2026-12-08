@@ -1,0 +1,17 @@
+# --- Android (android/) ---
+# Gradle output, the machine-local SDK path, the generated debug keystore, and
+# the native libraries cargo-ndk writes into the APK's jniLibs directory: all
+# generated, none committed.
+/android/.gradle/
+/android/.kotlin/
+/android/.android/
+/android/local.properties
+/android/**/build/
+/android/vera-activity/src/main/jniLibs/
+/android/app/src/main/jniLibs/
+# The release workflow copies the engine's notices in next to NOTICE-Android.
+/android/app/src/release/assets/*
+!/android/app/src/release/assets/NOTICE-Android
+
+# The engine checkout CI makes inside the workspace.
+/engine/

@@ -16,23 +16,26 @@ once and checked in:
                                  trademark or branding rights (see
                                  `LEGAL.md#vera20k-branding`).
 
-Run from the repository root with Pillow available:
+Both sources are in the engine checkout (YuriPlanet/vera20k): VERA_ENGINE_DIR,
+else vera20k/ beside this repository. Run with Pillow available:
 
   python android/tools/make_launcher_icons.py
 
-`docs/en/android.md` records why the icons are generated rather than shipped as a
+The engine's `docs/en/android.md` records why the icons are generated rather than shipped as a
 single drawable.
 """
 
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parents[2]
 RES = ROOT / "android/vera-activity/src/main/res"
+ENGINE = Path(os.environ.get("VERA_ENGINE_DIR") or ROOT.parent / "vera20k").resolve()
 
 # Android's launcher icon densities, in dp.
 DENSITIES = {
@@ -49,11 +52,11 @@ LEGACY_DP = 48
 ADAPTIVE_DP = 108
 SAFE_ZONE_DP = 72
 
-RETAIL_ICON = ROOT / ".github/release/icon.png"
+RETAIL_ICON = ENGINE / ".github/release/icon.png"
 
 # The title-bar logo is the emblem followed by "20K"; the emblem is its left
 # 40 x 44 pixels.
-VERA_LOGO = ROOT / "src/app/title_bar_logo@2x.png"
+VERA_LOGO = ENGINE / "src/app/title_bar_logo@2x.png"
 VERA_EMBLEM_BOX = (0, 0, 40, 44)
 
 # VERA's icon is drawn once with the launcher's visible 72 dp this many pixels

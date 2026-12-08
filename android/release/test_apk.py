@@ -12,7 +12,7 @@ from unittest.mock import patch
 import zipfile
 
 
-SOURCE = Path(__file__).resolve().parents[1] / ".github/release/android/apk.py"
+SOURCE = Path(__file__).resolve().with_name("apk.py")
 SPEC = importlib.util.spec_from_file_location("release_apk", SOURCE)
 apk = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(apk)

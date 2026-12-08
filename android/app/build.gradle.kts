@@ -15,7 +15,8 @@ dependencies {
 // it cannot drift apart (they did once: a 0.2.7 bump changed Cargo.toml while
 // this file still said 0.2.6). The official release workflow supplies a versionCode
 // derived from its UTC build time so successive builds of one version can update.
-val veraVersionName: String = rootProject.file("../Cargo.toml")
+val veraEngineDir = gradle.extra["veraEngineDir"] as File
+val veraVersionName: String = veraEngineDir.resolve("Cargo.toml")
     .readLines()
     .first { it.trimStart().startsWith("version = ") }
     .substringAfter('"')
