@@ -1,0 +1,33 @@
+/target/
+/dist/
+__pycache__/
+
+# Internal planning and handoff notes stay local.
+/HANDOFF.md
+/PLAN.md
+
+# Retail assets and packaged artifacts stay local.
+/game/
+/retail/
+*.mix
+*.mmx
+*.shp
+*.vxl
+*.hva
+*.vpl
+*.pal
+*.fnt
+*.csf
+*.aud
+*.bag
+*.idx
+*.bik
+*.wav
+*.nsp
+*.nro
+*.nca
+
+# Local installer dependency and generated guide assets.
+/third_party/nspmini/
+/guide_romfs/
+/forwarder/build/
