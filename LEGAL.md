@@ -18,7 +18,7 @@ section of the engine's LEGAL.md, on the same terms:
 
 - `android/vera-activity/src/main/res/mipmap-*/ic_launcher_vera*.png` (Android VERA launcher icons);
 - `android/vera-activity/src/main/res/drawable-nodpi/splash_hero.jpg` (Android splash hero image);
-- `switch/icon.jpg` (Nintendo Switch homebrew icon, using the VERA20K QQ community logo).
+- `switch/icon.jpg` (Nintendo Switch homebrew icon).
 
 In short: you may keep them in verbatim copies of this repository and in
 unchanged official VERA20K builds shared free of charge. **Forks and modified

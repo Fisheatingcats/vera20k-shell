@@ -1,10 +1,10 @@
 #include <switch.h>
 #include <errno.h>
+#include <stdatomic.h>
 #include <reent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/statvfs.h>
 #include <unistd.h>
 #ifdef VERA_PERF
 #include "perf.h"
@@ -20,9 +20,6 @@ extern void *__aarch64_read_tp(void);
 extern u32 __nx_applet_exit_mode;
 #endif
 static PadState pad;
-static bool user_save_mounted;
-static AccountUid selected_uid;
-static bool selected_uid_valid;
 typedef struct {
     uint32_t count;
     struct {
@@ -78,14 +75,41 @@ bool platform_network_profile(char *ip, char *mask, char *gateway, size_t size) 
     snprintf(gateway, size, "%u.%u.%u.%u", route & 0xFF, (route >> 8) & 0xFF, (route >> 16) & 0xFF, (route >> 24) & 0xFF);
     return true;
 }
+#ifdef VERA_GPU_PROBE
+static _Atomic u64 presented_frames;
+u64 platform_present_count(void) { return atomic_load(&presented_frames); }
+#endif
+
+#if defined(VERA_WGPU) && !defined(VERA_PERF)
+// The non-profiling client never connects to the optional FPS service.
+void platform_report_present(u32 width, u32 height) {
+    (void)width;
+    (void)height;
+#ifdef VERA_GPU_PROBE
+    atomic_fetch_add(&presented_frames, 1);
+#endif
+}
+#endif
+
 int main(int argc, char **argv) {
-    (void)argc;
-    (void)argv;
-#ifdef VERA_WGPU
-#ifdef VERA_CLIENT
-    setenv("MESA_LOG_FILE", "sdmc:/switch/vera20k/client-mesa.log", 1);
+    // Horizon std cannot infer the executable from the process identity.
+#ifdef VERA_GPU_PROBE
+    const char *fallback = "sdmc:/switch/vera20k-gpu/vera20k-gpu.nro";
+#elif defined(VERA_PERF)
+    const char *fallback = "sdmc:/switch/vera20k-profile/vera20k-client-profile.nro";
 #else
-    setenv("MESA_LOG_FILE", "sdmc:/switch/vera20k/gpu-mesa.log", 1);
+    const char *fallback = "sdmc:/switch/vera20k/vera20k-client.nro";
+#endif
+    const char *path = argc > 0 && argv && argv[0] && *argv[0] ? argv[0] : fallback;
+    setenv("VERA20K_NRO_PATH", path, 1);
+    setenv("RAYON_NUM_THREADS", "3", 0);
+#ifdef VERA_WGPU
+#ifdef VERA_GPU_PROBE
+    setenv("MESA_LOG_FILE", "sdmc:/switch/vera20k-gpu/gpu-mesa.log", 1);
+#elif defined(VERA_PERF)
+    setenv("MESA_LOG_FILE", "sdmc:/switch/vera20k-profile/profile-mesa.log", 1);
+#else
+    setenv("MESA_LOG_FILE", "sdmc:/switch/vera20k/client-mesa.log", 1);
 #endif
     if (getenv("VERA_MESA_DEBUG")) {
         setenv("MESA_LOG_LEVEL", "debug", 1);
@@ -99,7 +123,7 @@ int main(int argc, char **argv) {
 #ifdef VERA_PERF
     setenv("NVK_SWITCH_PERF_LOG", "true", 1);
 #endif
-    // See third_party/mesa-switch-graphics-ubo.patch for the NVK/Eden path.
+    // See third_party/mesa-switch-graphics-ubo.patch for the NVK path.
     setenv("NVK_SWITCH_GRAPHICS_UBO_CBUF", "true", 1);
 #endif
 #ifdef VERA_PERF
@@ -109,11 +133,11 @@ int main(int argc, char **argv) {
 #ifdef VERA_CLIENT
     AppletType type = appletGetAppletType();
     if (type == AppletType_Application || type == AppletType_SystemApplication) {
-        // Rust has flushed logs and committed saves. Keep shared devices alive
+        // Rust has flushed logs and committed SD writes. Keep shared devices alive
         // until the system stops the process: detached workers may still close
         // sockets while exiting, so libnx's socketExit() would race them.
         LoaderReturnFn loader_exit = envGetExitFuncPtr();
-        __nx_applet_exit_mode = 1; // Enable applet exit commands for forwarded NROs too.
+        __nx_applet_exit_mode = 1; // Enable applet exit commands in application mode.
         appletExit();
         LoaderReturnFn application_exit = envGetExitFuncPtr();
         if (application_exit != loader_exit) application_exit(status);
@@ -182,7 +206,12 @@ void platform_console_init(void) {
     hidInitializeMouse();
     hidInitializeKeyboard();
 }
-bool platform_running(void) { return appletMainLoop(); }
+bool platform_running(void) {
+#ifdef VERA_PERF
+    platform_perf_poll();
+#endif
+    return appletMainLoop();
+}
 int32_t platform_applet_type(void) { return appletGetAppletType(); }
 uint64_t platform_memory_size(int32_t info_type) {
     uint64_t value = 0;
@@ -466,68 +495,24 @@ bool platform_touch_finger(uint32_t finger_id, uint32_t *x, uint32_t *y) {
     return false;
 }
 Result platform_commit_sdmc(void) { return fsdevCommitDevice("sdmc"); }
-Result platform_commit_user_save(void) {
-    return user_save_mounted ? fsdevCommitDevice("vera20k-user")
-        : MAKERESULT(Module_Libnx, LibnxError_NotFound);
+bool platform_is_application(void) {
+    const AppletType type = appletGetAppletType();
+    return type == AppletType_Application || type == AppletType_SystemApplication;
 }
-/* The FS result behind the last fsdev error. libnx translates only four FS
-   results and returns EIO for everything else, so a failed save shows
-   "I/O error (os error 5)" whether the journal is full (0x346402
-   ResultMappingTableFull) or the name is invalid. */
-Result platform_fs_last_result(void) { return fsdevGetLastResult(); }
-bool platform_save_space(uint64_t *free_bytes, uint64_t *total_bytes) {
-    struct statvfs vfs;
-    if (statvfs("vera20k-user:/", &vfs) != 0) return false;
-    if (free_bytes) *free_bytes = (uint64_t)vfs.f_bavail * (uint64_t)vfs.f_frsize;
-    if (total_bytes) *total_bytes = (uint64_t)vfs.f_blocks * (uint64_t)vfs.f_frsize;
-    return true;
-}
-void platform_unmount_user_save(void) {
-    if (user_save_mounted) {
-        fsdevUnmountDevice("vera20k-user");
-        user_save_mounted = false;
-        appletUnlockExit();
-    }
-}
-Result platform_mount_user_save(void) {
-    if (user_save_mounted) return 0;
-    Result result = accountInitialize(AccountServiceType_Application);
-    if (R_FAILED(result)) return result;
+
+// A title override runs under a different application identity. Never open
+// that application's save device. An account is only a key for the SD folder.
+bool platform_current_user_uid(uint64_t *words) {
+    if (!words || R_FAILED(accountInitialize(AccountServiceType_Application))) return false;
     AccountUid uid = {0};
-    result = accountGetPreselectedUser(&uid);
+    Result result = accountGetPreselectedUser(&uid);
     accountExit();
-    // Never fall back to a different account's saves when selection is absent.
-    if (R_FAILED(result) || !accountUidIsValid(&uid)) {
-        return R_FAILED(result) ? result : MAKERESULT(Module_Libnx, LibnxError_NotFound);
-    }
-    result = fsdevMountSaveData("vera20k-user", FS_SAVEDATA_CURRENT_APPLICATIONID, uid);
-    if (R_SUCCEEDED(result)) {
-        result = appletLockExit();
-        if (R_FAILED(result)) {
-            fsdevUnmountDevice("vera20k-user");
-        } else {
-            user_save_mounted = true;
-            selected_uid = uid;
-            selected_uid_valid = true;
-        }
-    }
-    return result;
-}
-/* The account whose save data was mounted, so the engine can keep each
-   account's SD save folder separate. */
-bool platform_current_user_uid(uint64_t *uid) {
-    if (!selected_uid_valid || uid == NULL) return false;
-    *uid = ((uint64_t)selected_uid.uid[1] << 32) | selected_uid.uid[0];
+    if (R_FAILED(result) || !accountUidIsValid(&uid)) return false;
+    words[0] = uid.uid[0];
+    words[1] = uid.uid[1];
     return true;
 }
 void platform_present(void) { consoleUpdate(NULL); }
-/* Boot-time progress (the save-data migration) while the libnx console still
-   owns the screen; the GPU start clears it. */
-void platform_console_line(const char *text) {
-    if (text == NULL) return;
-    printf("%s\n", text);
-    consoleUpdate(NULL);
-}
 void platform_console_exit(void) { consoleExit(NULL); }
 extern const uint8_t _start[] __attribute__((visibility("hidden")));
 bool platform_is_nro(void) { return memcmp(_start + 0x10, "NRO0", 4) == 0; }

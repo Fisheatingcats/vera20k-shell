@@ -1,54 +1,26 @@
-//! First port milestone: run the production core on Horizon before the desktop UI.
-
-mod input;
-mod gamepad;
-#[cfg(all(any(target_os = "horizon", test), not(feature = "client")))]
-mod match_runtime;
-
-pub use vera20k_core::{assets, map, rules, sim, util};
-
-#[cfg(all(feature = "gpu", feature = "client"))]
-compile_error!("select either the GPU probe or the full client");
-
-// The shared sidebar modules carry desktop-side `#[cfg(test)]` suites that
-// depend on the desktop crate's dev-dependencies and test fixtures. The
-// desktop crate owns those tests; host tests of the standalone Switch crate
-// only need the gameplay/runtime modules above.
-#[cfg(all(not(test), not(feature = "client")))]
-#[path = "../../../src/ui/sidebar/mod.rs"]
-pub mod ui_sidebar;
-#[cfg(all(not(test), not(feature = "client")))]
-pub mod ui {
-    pub use crate::ui_sidebar as sidebar;
-    pub mod power_bar_anim {
-        pub use crate::ui_sidebar::power_bar_anim::PowerBarAnimState;
-    }
-}
-#[cfg(all(not(test), not(feature = "client")))]
-#[path = "../../../src/app/input/sidebar_eva.rs"]
-pub mod sidebar_eva;
+//! VERA20K homebrew entry points and host regressions.
 
 #[cfg(all(target_os = "horizon", feature = "client"))]
 mod client_frontend;
+#[cfg(test)]
+#[path = "../winit-horizon/src/platform/bindings.rs"]
+#[allow(dead_code)]
+mod gamepad;
+#[cfg(any(test, not(feature = "client")))]
+mod input;
+#[cfg(test)]
+mod match_runtime;
+#[cfg(any(test, feature = "gpu"))]
+mod scenario;
+#[cfg(any(test, feature = "client"))]
+mod storage;
 
-#[cfg(all(target_os = "horizon", feature = "gpu"))]
-#[path = "../../../src/render/gpu.rs"]
-mod gpu;
-#[cfg(all(target_os = "horizon", feature = "gpu"))]
-mod gpu_frontend;
-#[cfg(all(target_os = "horizon", feature = "gpu"))]
-mod live_frontend;
-#[cfg(all(target_os = "horizon", feature = "gpu"))]
-mod render;
-#[cfg(all(target_os = "horizon", feature = "gpu"))]
-mod retail_objects;
-#[cfg(all(target_os = "horizon", feature = "gpu"))]
-mod sidebar_frontend;
-
+#[cfg(any(test, not(feature = "client")))]
 use std::path::Path;
+#[cfg(any(test, not(feature = "client")))]
 use vera20k_core::{assets::mix_archive::MixArchive, assets::mix_hash::mix_hash};
 
-// getrandom 0.3.x custom backend for Horizon: delegates to csrngGetRandomBytes.
+// getrandom 0.3.x custom backend for Horizon: delegates to libnx randomGet.
 // Required whenever getrandom_backend="custom" is set (Switch client build).
 #[cfg(all(target_os = "horizon", getrandom_backend = "custom"))]
 #[unsafe(no_mangle)]
@@ -90,7 +62,7 @@ fn platform_getrandom_02(dest: &mut [u8]) -> Result<(), getrandom_02::Error> {
 #[cfg(target_os = "horizon")]
 getrandom_02::register_custom_getrandom!(platform_getrandom_02);
 
-#[cfg(any(target_os = "horizon", test))]
+#[cfg(any(test, not(feature = "client")))]
 fn retail_probe(directory: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     use vera20k_core::assets::asset_manager::{
         AssetManager, MediaArchiveMode, holds_master_archives,
@@ -118,6 +90,7 @@ fn retail_probe(directory: &Path) -> Result<Vec<String>, Box<dyn std::error::Err
     ])
 }
 
+#[cfg(any(test, not(feature = "client")))]
 fn core_probe(directory: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     use rayon::prelude::*;
     let mut results = Vec::new();
@@ -179,7 +152,7 @@ fn core_probe(directory: &Path) -> Result<Vec<String>, Box<dyn std::error::Error
     Ok(results)
 }
 
-#[cfg(all(target_os = "horizon", not(any(feature = "gpu", feature = "client"))))]
+#[cfg(all(target_os = "horizon", not(feature = "client")))]
 mod horizon {
     use std::{io::Write, time::Instant};
 
@@ -202,7 +175,7 @@ mod horizon {
         let binary_format = if unsafe { platform_is_nro() } {
             "nro"
         } else {
-            "nsp"
+            "unknown"
         };
         println!("VERA20k Switch — core port probe\n");
         let start = Instant::now();
@@ -287,6 +260,11 @@ mod tests {
     fn production_core_probe_reads_an_archive_and_constructs_a_simulation() {
         let directory =
             std::env::temp_dir().join(format!("vera20k-core-probe-{}", std::process::id()));
+        if let Some(retail) = std::env::var_os("VERA_SWITCH_RETAIL_DIR") {
+            let report =
+                super::retail_probe(std::path::Path::new(&retail)).expect("read master archives");
+            assert!(report.iter().any(|line| line == "retail_rules_lookup=true"));
+        }
         let result = super::core_probe(&directory).expect("production core probe");
         for line in &result {
             println!("{line}");

@@ -23,11 +23,4 @@ __pycache__/
 *.idx
 *.bik
 *.wav
-*.nsp
 *.nro
-*.nca
-
-# Local installer dependency and generated guide assets.
-/third_party/nspmini/
-/guide_romfs/
-/forwarder/build/

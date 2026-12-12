@@ -40,7 +40,7 @@ void clkrstCloseSession(ClkrstSession *);
 Result clkrstGetClockRate(ClkrstSession *, u32 *);
 typedef struct {
     bool in_send_pid;
-    int out_handle_attrs[8];
+    struct { int attr0; } out_handle_attrs;
     Handle *out_handles;
 } Dispatch;
 

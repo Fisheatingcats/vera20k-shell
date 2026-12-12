@@ -1,20 +1,28 @@
-// Build from the repo root with the tests/include directory on the include path.
-// Run with retry, publish or publish-offset.
+// Build in switch/ with tests/include on the include path.
+#define VERA_PERF 1
 #include <assert.h>
 #include "../fps_report.c"
 
 static u8 shared_page[PAGE_BYTES];
+void mutexLock(Mutex *mutex) { assert(!*mutex); *mutex = 1; }
+void mutexUnlock(Mutex *mutex) { assert(*mutex); *mutex = 0; }
 static u64 test_tick = 1;
 static unsigned create_calls, start_calls, ended_sessions, reserved_bytes;
 static u64 reserve_offset;
 static bool report_session_limit;
 static bool fail_create;
+static unsigned frame_windows;
+void platform_memory_snapshot(VeraMemorySnapshot *snapshot) {
+    *snapshot = (VeraMemorySnapshot){ .heap_top_free = 123, .region_fallbacks = 4 };
+}
 static unsigned connection_messages, session_messages, limit_handles_closed;
 
 u64 armGetSystemTick(void) { return test_tick; }
 u64 armGetSystemTickFreq(void) { return 30000; }
 void platform_fps_log(const char *message) {
     assert(message && *message);
+    if (strstr(message, "Frame window presents=300 wall_ms=10000.00 top_free=123 malloc_fallbacks=4"))
+        ++frame_windows;
     if (strstr(message, "connect SaltySD failed")) ++connection_messages;
     if (strstr(message, "process sessions at limit: 64/64")) ++session_messages;
 }
@@ -70,7 +78,7 @@ Result test_dispatch(Service *service, u32 command, const void *in, size_t size,
     assert(service->session == 1 && params.in_send_pid);
     switch (command) {
         case 7:
-            assert(size == 0 && params.out_handle_attrs[0] == SfOutHandleAttr_HipcCopy);
+            assert(size == 0 && params.out_handle_attrs.attr0 == SfOutHandleAttr_HipcCopy);
             *params.out_handles = 2;
             return 0;
         case 6:
@@ -90,7 +98,14 @@ Result test_dispatch(Service *service, u32 command, const void *in, size_t size,
 
 int main(int argc, char **argv) {
     assert(argc == 2);
-    if (strcmp(argv[1], "start") == 0) {
+    if (strcmp(argv[1], "local") == 0) {
+        fail_create = true;
+        for (u64 i = 0; i <= 600; ++i) {
+            test_tick = 1 + i * 1000;
+            platform_report_present(1280, 720);
+        }
+        assert(frame_windows == 2 && start_calls == 0);
+    } else if (strcmp(argv[1], "start") == 0) {
         platform_fps_start();
         assert(create_calls == 1 && start_calls == 1);
         platform_report_present(1280, 720);

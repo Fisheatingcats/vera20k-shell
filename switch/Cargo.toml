@@ -11,29 +11,34 @@ publish = false
 crate-type = ["staticlib", "rlib"]
 
 [features]
-gpu = ["dep:wgpu", "dep:bytemuck", "dep:image", "dep:anyhow", "dep:log", "dep:glam", "dep:serde"]
-client = ["dep:vera20k", "dep:anyhow", "dep:log"]
-horizon-frame-profile = ["vera20k/horizon-frame-profile"]
+gpu = ["client"]
+client = ["dep:vera20k", "dep:wgpu", "dep:anyhow", "dep:log", "dep:winit"]
+horizon-frame-profile = ["client"]
 telemetry = ["vera20k-core/telemetry", "horizon-frame-profile"]
 
 [dependencies]
 # Engine checkout beside vera20k-shell (`../vera20k`). Set `VERA_ENGINE_DIR`
 # when invoking `switch/build.py` to build against another checkout.
 vera20k-core = { path = "../../vera20k/src" }
-vera20k = { path = "../../vera20k", optional = true, default-features = false, features = ["horizon-client"] }
+vera20k = { path = "../../vera20k", optional = true, default-features = false }
+# The engine enables its platform defaults. Supply the Vulkan backend on Horizon.
+wgpu = { version = "=31.0.1", optional = true, default-features = false, features = ["vulkan", "wgsl"] }
+winit = { version = "=0.30.13", default-features = false, features = ["rwh_06"], optional = true }
 getrandom = { version = "=0.3.4" }
 getrandom_02 = { package = "getrandom", version = "0.2", features = ["custom"] }
 rayon = "1.11"
-wgpu = { version = "=30.0.1", optional = true, default-features = false, features = ["vulkan", "wgsl", "counters"] }
-bytemuck = { version = "1", optional = true, features = ["derive"] }
-# Keep the production shroud PNG diagnostic available without desktop codecs.
-image = { version = "=0.25.9", optional = true, default-features = false, features = ["png"] }
 anyhow = { version = "1", optional = true }
 log = { version = "0.4", optional = true }
-glam = { version = "0.29", optional = true }
-serde = { version = "1", optional = true, features = ["derive"] }
 
 [profile.release]
 panic = "abort"
 opt-level = 2
 debug = 1
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.test]
+debug = 0
+incremental = false

@@ -1,0 +1,325 @@
+diff --git a/wgpu-core/Cargo.toml b/wgpu-core/Cargo.toml
+index dc2b075..c87241d 100644
+--- a/wgpu-core/Cargo.toml
++++ b/wgpu-core/Cargo.toml
+@@ -203,6 +203,10 @@ version = "1.14"
+ version = "2.0.12"
+ default-features = false
+
++[target.'cfg(target_os = "horizon")'.dependencies.wgpu-hal]
++version = "31.0.0"
++features = ["vulkan"]
++
+ [dependencies.wgpu-hal]
+ version = "31.0.0"
+ default-features = true
+diff --git a/wgpu-core/build.rs b/wgpu-core/build.rs
+index baef293..7ff4350 100644
+--- a/wgpu-core/build.rs
++++ b/wgpu-core/build.rs
+@@ -1,5 +1,6 @@
+ fn main() {
+     cfg_aliases::cfg_aliases! {
++        horizon: { target_os = "horizon" },
+         windows_linux_android: { any(windows, target_os = "linux", target_os = "android", target_os = "freebsd", target_os = "netbsd") },
+         send_sync: { all(
+             feature = "std",
+@@ -18,6 +19,7 @@ fn main() {
+         ) },
+         vulkan: { any(
+             all(windows_linux_android, feature = "vulkan"), // Regular Vulkan
++            all(horizon, feature = "vulkan"), // bevy-horizon
+             all(target_vendor = "apple", feature = "vulkan-portability") // Vulkan Portability on Apple
+         ) },
+         drm: { all(
+diff --git a/wgpu-hal/Cargo.toml b/wgpu-hal/Cargo.toml
+index d993a5a..3d483b4 100644
+--- a/wgpu-hal/Cargo.toml
++++ b/wgpu-hal/Cargo.toml
+@@ -330,10 +330,16 @@ features = [
+ ]
+ default-features = false
+
+-[target.'cfg(not(target_family = "wasm"))'.dependencies.ash]
++[target.'cfg(all(not(target_family = "wasm"), not(target_os = "horizon")))'.dependencies.ash]
+ version = "0.38"
+ optional = true
+
++[target.'cfg(target_os = "horizon")'.dependencies.ash]
++version = "0.38"
++optional = true
++default-features = false
++features = ["debug", "std"]
++
+ [target.'cfg(not(target_family = "wasm"))'.dependencies.gpu-allocator]
+ version = "0.28"
+ features = ["hashbrown"]
+@@ -345,7 +351,7 @@ version = "6"
+ features = ["dynamic"]
+ optional = true
+
+-[target.'cfg(not(target_family = "wasm"))'.dependencies.libloading]
++[target.'cfg(all(not(target_family = "wasm"), not(target_os = "horizon")))'.dependencies.libloading]
+ version = "0.8"
+ optional = true
+
+diff --git a/wgpu-hal/src/auxil/renderdoc.rs b/wgpu-hal/src/auxil/renderdoc.rs
+index 52fa2b0..bd66693 100644
+--- a/wgpu-hal/src/auxil/renderdoc.rs
++++ b/wgpu-hal/src/auxil/renderdoc.rs
+@@ -1,5 +1,7 @@
+ //! RenderDoc integration - <https://renderdoc.org/>
+ #![cfg_attr(not(any(feature = "gles", feature = "vulkan")), allow(dead_code))]
++// bevy-horizon: on Horizon, `RenderDoc::new` never loads RenderDoc, so some of this goes unused.
++#![cfg_attr(target_os = "horizon", allow(unused_imports, dead_code))]
+
+ use alloc::format;
+ use alloc::string::String;
+@@ -10,6 +12,8 @@ use core::{ffi, ptr};
+ #[derive(Debug)]
+ pub struct RenderDocApi {
+     api: renderdoc_sys::RENDERDOC_API_1_4_1,
++    // bevy-horizon: libloading doesn't build for Horizon (see `RenderDoc::new` below).
++    #[cfg(not(target_os = "horizon"))]
+     lib: libloading::Library,
+ }
+
+@@ -32,10 +36,20 @@ pub enum RenderDoc {
+ }
+
+ // TODO: replace with libloading API once supported
+-#[cfg(unix)]
++#[cfg(all(unix, not(target_os = "horizon")))]
+ const RTLD_NOLOAD: i32 = 0x4;
+
+ impl RenderDoc {
++    /// bevy-horizon: Horizon (Nintendo Switch) has no dynamic loader to find RenderDoc with, and
++    /// RenderDoc doesn't run there anyway.
++    #[cfg(target_os = "horizon")]
++    pub unsafe fn new() -> Self {
++        RenderDoc::NotAvailable {
++            reason: "RenderDoc isn't available on Horizon".into(),
++        }
++    }
++
++    #[cfg(not(target_os = "horizon"))]
+     pub unsafe fn new() -> Self {
+         type GetApiFn = unsafe extern "C" fn(version: u32, out: *mut *mut ffi::c_void) -> i32;
+
+diff --git a/wgpu-hal/src/lib.rs b/wgpu-hal/src/lib.rs
+index 1bae8ee..9aca053 100644
+--- a/wgpu-hal/src/lib.rs
++++ b/wgpu-hal/src/lib.rs
+@@ -467,6 +467,16 @@ impl AllocationSizes {
+         // account.
+         const MB: u64 = 1024 * 1024;
+
++        // [bevy-horizon patch] On Horizon, NVK takes every VkDeviceMemory from the process's
++        // malloc heap (mesa-switch `nouveau_horizon_memory.c`), the same ~3 GiB the game's own
++        // allocations come from. `Performance`'s 128-256 MiB device blocks and 64-128 MiB host
++        // blocks would hold back a large part of it, so the default hint gets the `MemoryUsage`
++        // sizes there.
++        #[cfg(target_os = "horizon")]
++        let memory_hints = match memory_hints {
++            wgt::MemoryHints::Performance => &wgt::MemoryHints::MemoryUsage,
++            other => other,
++        };
+         match memory_hints {
+             wgt::MemoryHints::Performance => Self {
+                 min_device_memblock_size: 128 * MB,
+diff --git a/wgpu-hal/src/vulkan/adapter.rs b/wgpu-hal/src/vulkan/adapter.rs
+index d4b2b88..4cf9bee 100644
+--- a/wgpu-hal/src/vulkan/adapter.rs
++++ b/wgpu-hal/src/vulkan/adapter.rs
+@@ -2576,6 +2576,11 @@ impl super::Instance {
+                     .shared
+                     .flags
+                     .contains(wgt::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER)
++                    // bevy-horizon: on Horizon the only Vulkan driver is NVK, linked into the
++                    // executable, and NVK reports conformance version 0 on every Tegra GPU, the
++                    // Switch's included (nvk_is_conformant in Mesa's nvk_physical_device.c).
++                    // Hiding it would leave no adapter at all.
++                    || cfg!(target_os = "horizon")
+                 {
+                     log::debug!("Adapter is not Vulkan compliant: {}", info.name);
+                 } else {
+diff --git a/wgpu-hal/src/vulkan/instance.rs b/wgpu-hal/src/vulkan/instance.rs
+index 49f443f..8e6daf7 100644
+--- a/wgpu-hal/src/vulkan/instance.rs
++++ b/wgpu-hal/src/vulkan/instance.rs
+@@ -324,6 +324,7 @@ impl super::Instance {
+             unix,
+             not(target_os = "android"),
+             not(target_os = "macos"),
++            not(target_os = "horizon"),
+             // NOTE: OpenHarmony (`target_env = "ohos"`) reports `target_os = "linux"` and is
+             // unix, but has neither X11 nor Wayland.
+             not(target_env = "ohos")
+@@ -353,6 +354,11 @@ impl super::Instance {
+             extensions.push(ext::metal_surface::NAME);
+             extensions.push(khr::portability_enumeration::NAME);
+         }
++        // bevy-horizon
++        if cfg!(target_os = "horizon") {
++            // VK_NN_vi_surface
++            extensions.push(ash::nn::vi_surface::NAME);
++        }
+         if cfg!(drm) {
+             // VK_EXT_acquire_drm_display -> VK_EXT_direct_mode_display -> VK_KHR_display
+             extensions.push(ext::acquire_drm_display::NAME);
+@@ -790,6 +796,30 @@ impl super::Instance {
+         Ok(self.create_surface_from_vk_surface_khr(surface, None))
+     }
+
++    // bevy-horizon
++    #[cfg(target_os = "horizon")]
++    fn create_surface_from_vi(
++        &self,
++        n_window: *mut c_void,
++    ) -> Result<super::Surface, crate::InstanceError> {
++        if !self.shared.extensions.contains(&ash::nn::vi_surface::NAME) {
++            return Err(crate::InstanceError::new(String::from(
++                "Vulkan driver does not support VK_NN_vi_surface",
++            )));
++        }
++
++        let surface = {
++            let vi_loader = ash::nn::vi_surface::Instance::new(&self.shared.entry, &self.shared.raw);
++            let info = vk::ViSurfaceCreateInfoNN::default().window(n_window);
++
++            unsafe { vi_loader.create_vi_surface(&info, None) }.map_err(|err| {
++                crate::InstanceError::with_source(String::from("vkCreateViSurfaceNN failed"), err)
++            })?
++        };
++
++        Ok(self.create_surface_from_vk_surface_khr(surface, None))
++    }
++
+     pub(super) fn create_surface_from_vk_surface_khr(
+         &self,
+         surface: vk::SurfaceKHR,
+@@ -818,6 +848,7 @@ impl super::Instance {
+     ) -> Result<Self, crate::InstanceError> {
+         profiling::scope!("Init Vulkan Backend");
+
++        #[cfg(not(target_os = "horizon"))]
+         let entry = unsafe {
+             profiling::scope!("Load vk library");
+             // ohos support is already fixed on ash main, but it's unclear when
+@@ -831,6 +862,30 @@ impl super::Instance {
+         .map_err(|err| {
+             crate::InstanceError::with_source(String::from("missing Vulkan entry points"), err)
+         })?;
++        // bevy-horizon: Horizon has no dynamic loader, so the driver (NVK, for Switch homebrew) is
++        // linked into the executable and provides vkGetInstanceProcAddr itself. An app built
++        // without a driver links a stub that returns null for every name.
++        #[cfg(target_os = "horizon")]
++        let entry = {
++            unsafe extern "system" {
++                fn vkGetInstanceProcAddr(
++                    instance: vk::Instance,
++                    p_name: *const core::ffi::c_char,
++                ) -> vk::PFN_vkVoidFunction;
++            }
++            let create_instance =
++                unsafe { vkGetInstanceProcAddr(vk::Instance::null(), c"vkCreateInstance".as_ptr()) };
++            if create_instance.is_none() {
++                return Err(crate::InstanceError::new(String::from(
++                    "no Vulkan driver is linked into this executable",
++                )));
++            }
++            unsafe {
++                ash::Entry::from_static_fn(ash::StaticFn {
++                    get_instance_proc_addr: vkGetInstanceProcAddr,
++                })
++            }
++        };
+         let version = {
+             profiling::scope!("vkEnumerateInstanceVersion");
+             unsafe { entry.try_enumerate_instance_version() }
+@@ -1175,6 +1230,8 @@ impl crate::Instance for super::Instance {
+             (Rwh::Drm(handle), Rdh::Drm(display)) => {
+                 self.create_surface_from_drm_plane(display.fd, handle.plane)
+             }
++            #[cfg(target_os = "horizon")]
++            (Rwh::Horizon(handle), _) => self.create_surface_from_vi(handle.n_window.as_ptr()),
+             (Rwh::AndroidNdk(handle), _) => {
+                 self.create_surface_android(handle.a_native_window.as_ptr())
+             }
+diff --git a/wgpu-hal/src/vulkan/swapchain/native.rs b/wgpu-hal/src/vulkan/swapchain/native.rs
+--- a/wgpu-hal/src/vulkan/swapchain/native.rs
++++ b/wgpu-hal/src/vulkan/swapchain/native.rs
+@@ -481,6 +481,26 @@
+         // Android 11 corresponds to an SDK_INT/ro.build.version.sdk of 30
+         if cfg!(target_os = "android") && self.device.instance.android_sdk_version < 30 {
+             timeout_ns = u64::MAX;
++        }
++
++        // bevy-horizon: on Horizon, wait for the next image for as long as it takes, as above for
++        // Android before 11. wgpu-core asks for 1 s (`FRAME_TIMEOUT_MS`), and Bevy panics when that
++        // runs out ("Couldn't get swap chain texture", bevy_render's `src/view/window/mod.rs`), so a
++        // single frame of more than a second, or a wait that spans the app being suspended, would end
++        // the game. NVK's Horizon swapchain waits without a limit for `u64::MAX` (mesa-switch
++        // `src/vulkan/wsi/wsi_common_switch.c`, `wsi_switch_dequeue_buffer`). A longer wait than wgpu
++        // asked for is logged below.
++        #[cfg(target_os = "horizon")]
++        let horizon_wait = (timeout_ns != u64::MAX).then(|| (std::time::Instant::now(), timeout_ns));
++        if cfg!(target_os = "horizon") {
++            // Keep bevy-horizon's long wait (a missed frame must not panic),
++            // but not an unbounded one: under an emulator the present signal
++            // can be missed for good, and waiting forever freezes the
++            // render thread. A 2 s cap still covers a slow frame or a
++            // suspend/resume, and surfaces as SurfaceError::Timeout, which
++            // the caller answers by skipping this frame.
++            const HORIZON_MAX_WAIT_NS: u64 = 2_000_000_000;
++            timeout_ns = timeout_ns.min(HORIZON_MAX_WAIT_NS);
+         }
+
+         let acquire_semaphore_arc = self.get_acquire_semaphore();
+@@ -558,6 +578,18 @@
+             }
+         }
+
++        #[cfg(target_os = "horizon")]
++        if let Some((start, asked_ns)) = horizon_wait {
++            let waited = start.elapsed();
++            if waited.as_nanos() > u128::from(asked_ns) {
++                log::warn!(
++                    "wgpu-hal: waited {:.1} s for the window's next image, longer than the {:.1} s wgpu asks for; on Horizon it waits for as long as it takes",
++                    waited.as_secs_f64(),
++                    asked_ns as f64 / 1e9
++                );
++            }
++        }
++
+         drop(acquire_semaphore_guard);
+         // We only advance the surface semaphores if we successfully acquired an image, otherwise
+         // we should try to re-acquire using the same semaphores.
+@@ -689,6 +721,14 @@
+                 }
+             })?
+         };
++        #[cfg(target_os = "horizon")]
++        {
++            unsafe extern "C" {
++                fn platform_report_present(width: u32, height: u32);
++            }
++            // SAFETY: the shell provides the C callback and takes dimensions by value.
++            unsafe { platform_report_present(self.config.extent.width, self.config.extent.height) };
++        }
+         if suboptimal {
+             // We treat `VK_SUBOPTIMAL_KHR` as `VK_SUCCESS` on Android.
+             // On Android 10+, libvulkan's `vkQueuePresentKHR` implementation returns `VK_SUBOPTIMAL_KHR` if not doing pre-rotation
+diff --git a/wgpu/build.rs b/wgpu/build.rs
+index 90cee2c..c1dd39b 100644
+--- a/wgpu/build.rs
++++ b/wgpu/build.rs
+@@ -17,6 +17,8 @@ fn main() {
+         vulkan: { any(
+             // The `vulkan` feature enables the Vulkan backend only on "native Vulkan" platforms, i.e. Windows/Linux/Android
+             all(any(windows, target_os = "linux", target_os = "android", target_os = "freebsd"), feature = "vulkan"),
++            // bevy-horizon: Nintendo Switch homebrew, through NVK.
++            all(target_os = "horizon", feature = "vulkan"),
+             // On Apple platforms, however, we require the `vulkan-portability` feature
+             // to explicitly opt-in to Vulkan since it's meant to be used with MoltenVK.
+             all(target_vendor = "apple", feature = "vulkan-portability")

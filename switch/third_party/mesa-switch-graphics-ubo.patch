@@ -4,7 +4,7 @@ index 9feed843316..513012cbf9c 100644
 +++ b/src/nouveau/vulkan/nvk_nir_lower_descriptors.c
 @@ -461,9 +461,13 @@ build_cbuf_map(nir_shader *nir, struct lower_descriptors_ctx *ctx)
     }
- 
+
  #ifdef HAVE_SWITCH_PLATFORM
 -   /* Horizon skips the setup for fragment helper global loads. */
 +   /* Horizon skips the setup for fragment helper global loads.  The optional
@@ -30,7 +30,7 @@ diff --git a/src/nouveau/vulkan/nvk_shader.c b/src/nouveau/vulkan/nvk_shader.c
 +   if (debug_get_bool_option("NVK_SWITCH_GRAPHICS_UBO_CBUF", false))
 +      platform_flags |= UINT64_C(1) << 15;
 +#endif
- 
+
     assert(nak_flags <= UINT32_MAX);
     assert(nak_gpr_limit <= UINT8_MAX);
 @@ -86,6 +91,7 @@

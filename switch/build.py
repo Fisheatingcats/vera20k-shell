@@ -1,402 +1,274 @@
 #!/usr/bin/env python3
-"""Cross-build the VERA20k client or diagnostic probes with Horizon std/newlib."""
+"""Build a standalone VERA20K homebrew NRO with devkitPro and Rust."""
+
 import argparse
-from datetime import datetime, timezone
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
-import re
 import shutil
-import struct
 import subprocess
-import sys
 import tarfile
 import tempfile
-import urllib.request
+import tomllib
 
 ROOT = Path(__file__).resolve().parent
-SHELL_ROOT = ROOT.parent
-WORKSPACE = SHELL_ROOT.parent
-ENGINE_DIR = Path(os.environ.get("VERA_ENGINE_DIR", SHELL_ROOT.parent / "vera20k")).resolve()
-TITLE_ID = "0100f52556455241"
-GPU_TITLE_ID = "0100f52556456000"
-CLIENT_TITLE_ID = "0100f52556454000"
+WORK = ROOT / "target/switch-build"
+TARGET = "aarch64-nintendo-horizon"
 TOOLCHAIN = "nightly-2026-10-04"
 UPSTREAM_COMMIT = "3eac779b232ee47cd0eb957676c64386ac7b0f1d"
-WGPU_VERSION = "30.0.1"
-WGPU_ARCHIVES = {
-    "wgpu": "527ccdf43dd5b2e8676eed9984ce00e2bbb0a1b85b70c1969dcb6cd2eb55ab9e",
-    "wgpu-core": "14c018fce9b6270aa203c2fdd56f3cce996713534bd757e4ea58c8560b121f14",
-    "wgpu-hal": "b6b7fb58561a792bc237628ba0792e332de418fefe145f13b5ed8201e6d52f58",
-    "wgpu-core-deps-windows-linux-android": "7586165fd5f6d881cb9ce4bb71f40d6caab2c0f1837e3fc1d9788a197fb6004f",
+PATCHES = ("libc", "rustix", "cpal", "raw-window-handle", "ring", "getrandom")
+WGPU = ("wgpu", "wgpu-core", "wgpu-hal")
+ARCH = ["-march=armv8-a+crc+crypto", "-mtune=cortex-a57", "-mtp=soft", "-fPIE"]
+
+
+def run(*args, cwd=ROOT, **kwargs):
+    return subprocess.run(list(map(str, args)), cwd=cwd, check=True, **kwargs)
+
+
+def output(*args):
+    return run(*args, stdout=subprocess.PIPE, text=True).stdout.strip()
+
+
+def stage_project(project, engine, host):
+    """Keep the original manifest, host lock and engine checkout read-only."""
+    project.mkdir(parents=True, exist_ok=True)
+    manifest = (ROOT / "Cargo.toml").read_text()
+    # Quote paths as TOML strings, including paths with spaces or backslashes.
+    for dep in tomllib.loads(manifest)["dependencies"].values():
+        if isinstance(dep, dict) and "path" in dep:
+            path = dep["path"]
+            absolute = engine / Path(path).relative_to("../../vera20k")
+            if not (absolute / "Cargo.toml").is_file():
+                raise SystemExit(f"Missing engine crate at {absolute}. Check VERA_ENGINE_DIR.")
+            manifest = manifest.replace(json.dumps(path), json.dumps(str(absolute)))
+    (project / "Cargo.toml").write_text(manifest)
+    shutil.copyfile(ROOT / ("Cargo.lock" if host else "Horizon.lock"), project / "Cargo.lock")
+    shutil.copyfile(ROOT / "build.rs", project / "build.rs")
+    shutil.copytree(ROOT / "src", project / "src", dirs_exist_ok=True)
+    if host:
+        bindings = Path("winit-horizon/src/platform/bindings.rs")
+        (project / bindings).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / bindings, project / bindings)
+
+
+def extract_crate(cache, dest, name, version):
+    """Unpack only a checksummed release from the host lock."""
+    packages = tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]
+    pin = next(p for p in packages if p["name"] == name and p["version"] == version)
+    stem = f"{name}-{version}"
+    path = cache / f"{stem}.crate"
+    if not path.is_file():
+        raise SystemExit(f"Missing {path}. Run cargo fetch --locked in switch/ first.")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != pin["checksum"]:
+        raise SystemExit(f"Invalid checksum for {path}")
+    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+        archive.extractall(dest, filter="data")
+    (dest / stem).rename(dest / name)
+
+
+def stage_patches(project, cache, upstream):
+    # Export just the required sources from the pinned commit. A modified
+    # checkout or an untracked build script must not affect the result.
+    dest = project / "vendor"
+    with tempfile.TemporaryDirectory(dir=project) as tmp:
+        stage = Path(tmp)
+        data = run("git", "-C", upstream, "archive", UPSTREAM_COMMIT,
+                   *(f"patches/{name}" for name in PATCHES),
+                   "patches/memmap2/src/horizon.rs", stdout=subprocess.PIPE).stdout
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            archive.extractall(stage, filter="data")
+        extract_crate(cache, stage, "zip", "9.8.1")
+        extract_crate(cache, stage, "memmap2", "0.9.12")
+        shutil.copyfile(stage / "patches/memmap2/src/horizon.rs", stage / "memmap2/src/horizon.rs")
+        for name in WGPU:
+            extract_crate(cache, stage, name, "31.0.1")
+        for directory, name in [(stage / "zip", "zip-9.8.1"),
+                                (stage / "memmap2", "memmap2-0.9.12"),
+                                (stage, "wgpu-31.0.1")]:
+            run("patch", "-p1", "-F", "0", "-i", ROOT / f"third_party/{name}-horizon.patch",
+                cwd=directory, stdin=subprocess.DEVNULL)
+        if dest.exists():
+            shutil.rmtree(dest)
+        stage.rename(dest)
+    paths = {name: dest / "patches" / name for name in PATCHES}
+    paths.update({name: dest / name for name in ("zip", "memmap2", *WGPU)})
+    paths["winit"] = ROOT / "winit-horizon"
+    config = project / ".cargo/config.toml"
+    config.parent.mkdir(exist_ok=True)
+    config.write_text("[patch.crates-io]\n" + "\n".join(
+        f"{name} = {{ path = {json.dumps(str(path))} }}" for name, path in paths.items()
+    ) + f"\n[target.{TARGET}]\n" + "rustflags = ['--cfg', 'getrandom_backend=\"custom\"', '-C', 'panic=abort']\n")
+
+
+def stage_compiler(project):
+    """build-std reads libc from a separate workspace in rust-src."""
+    installed = Path(output("rustc", f"+{TOOLCHAIN}", "--print", "sysroot"))
+    copy = project / TOOLCHAIN
+    library = Path("lib/rustlib/src/rust/library")
+    if not (installed / library / "Cargo.lock").is_file():
+        raise SystemExit(f"Install rust-src for {TOOLCHAIN} first")
+    if not copy.exists():
+        with tempfile.TemporaryDirectory(dir=project) as tmp:
+            # Follow links when copying so no subsequent write reaches rustup.
+            shutil.copytree(installed, Path(tmp) / "rust")
+            (Path(tmp) / "rust").rename(copy)
+    rustc = copy / "bin/rustc"
+    if Path(output(rustc, "--print", "sysroot")).resolve() != copy.resolve():
+        raise SystemExit("Expected the private compiler sysroot")
+    # The pinned nightly has no current_exe implementation on Horizon.
+    paths = library / "std/src/sys/paths/unix.rs"
+    text = (installed / paths).read_text()
+    key = '#[cfg(any(target_os = "espidf", target_os = "horizon", target_os = "vita"))]'
+    if text.count(key) != 1:
+        raise SystemExit("Unexpected rust-src version for Horizon")
+    (copy / paths).write_text(text.replace(key, '''#[cfg(target_os = "horizon")]
+pub fn current_exe() -> io::Result<PathBuf> {
+    crate::env::var_os("VERA20K_NRO_PATH").map(PathBuf::from).map(Ok)
+        .unwrap_or_else(crate::sys::pal::unsupported)
 }
-CLIENT_VERSION = "0.1.0"
-PROFILE_TITLE_ID = "0100f5255645c000"
-PROFILE_NRO = "sdmc:/switch/vera20k-profile/vera20k-client-profile.nro"
-os.environ["VERA20K_SWITCH_VERSION"] = CLIENT_VERSION
-CLIENT_TITLE = "VER20K:红警2启动器"
-CLIENT_AUTHOR = "无言独上西楼"
-PROFILE_FEATURES = "horizon-frame-profile,telemetry"
+
+#[cfg(any(target_os = "espidf", target_os = "vita"))]'''))
+    os.environ.update(RUSTC=str(rustc), RUSTDOC=str(copy / "bin/rustdoc"), RUSTUP_TOOLCHAIN=TOOLCHAIN)
+    # Force the ARM64 newlib ABI in std as well as the application.
+    lock = library / "Cargo.lock"
+    original = (installed / lock).read_text()
+    old = next(p for p in tomllib.loads(original)["package"] if p["name"] == "libc")
+    if old["version"] != "0.2.189":
+        raise SystemExit("Unexpected rust-src libc version")
+    pin = "\n".join(f'{key} = "{old[key]}"' for key in ("name", "version", "source", "checksum"))
+    if original.count(pin) != 1:
+        raise SystemExit("Unexpected rust-src lockfile")
+    (copy / lock).write_text(original.replace(pin, 'name = "libc"\nversion = "0.2.190"'))
 
 
-def configure_client_control(nacp: Path, title_id: str, title: str = CLIENT_TITLE):
-    """Set NacpStruct fields from the SDK's switch/nacp.h layout."""
-    data = bytearray(nacp.read_bytes())
-    if len(data) != 0x4000:
-        raise SystemExit(f"Unexpected NACP size: {len(data):#x}")
-    # nacptool only initializes the older language entries. Use the same
-    # HOME title in every NacpLanguageEntry.
-    title_bytes = title.encode("utf-8").ljust(0x200, b"\0")
-    author = CLIENT_AUTHOR.encode("utf-8").ljust(0x100, b"\0")
-    for offset in range(0, 0x3000, 0x300):
-        data[offset:offset + 0x200] = title_bytes
-        data[offset + 0x200:offset + 0x300] = author
-    data[0x3025] = 1  # StartupUserAccount: Required.
-    # SaveDataOwnerId, UserAccountSaveDataSize, UserAccountSaveDataJournalSize.
-    struct.pack_into("<QQQ", data, 0x3078, int(title_id, 16),
-                     64 * 1024 * 1024, 16 * 1024 * 1024)
-    nacp.write_bytes(data)
+def native_env(sdk):
+    tools = sdk / "devkitA64/bin"
+    os.environ.update(DEVKITPRO=str(sdk), PATH=os.pathsep.join(
+        (str(tools), str(sdk / "tools/bin"), os.environ["PATH"])))
+    for key, tool in [("CC", "gcc"), ("CXX", "g++"), ("AR", "ar")]:
+        os.environ.setdefault(key + "_aarch64_nintendo_horizon", str(tools / f"aarch64-none-elf-{tool}"))
+    for key in ["CFLAGS", "CXXFLAGS"]:
+        os.environ.setdefault(key + "_aarch64_nintendo_horizon", " ".join(ARCH))
 
 
-def icon_path(root: Path, sdk: Path, artifact: str) -> Path:
-    if artifact in {"vera20k-client", "vera20k-client-profile"}:
-        return root / "icon.jpg"
-    return sdk / "libnx/default_icon.jpg"
+def native_objects(sdk, mode, profile):
+    files = ["runtime"]
+    flags = []
+    if mode == "gpu":
+        flags.append("-DVERA_GPU_PROBE")
+    if mode != "core":
+        flags.extend(["-DVERA_WGPU", "-DVERA_CLIENT"])
+        files.append("guide")
+    if profile:
+        flags.append("-DVERA_PERF")
+        files.extend(["perf", "fps_report", "memory"])
+    objects = []
+    for name in files:
+        obj = WORK / f"{name}.o"
+        run(os.environ["CC_aarch64_nintendo_horizon"],
+            *os.environ["CFLAGS_aarch64_nintendo_horizon"].split(),
+            *flags, "-std=gnu2x", "-O2", "-g", "-Wall", "-Wextra", "-Werror",
+            "-D__SWITCH__", "-ffunction-sections", "-fdata-sections", "-I", sdk / "libnx/include",
+            "-I", sdk / "portlibs/switch/include", "-c", f"{name}.c", "-o", obj)
+        objects.append(obj)
+    return objects
 
 
-def run(*arguments, **kwargs):
-    print("+", " ".join(map(str, arguments)), flush=True)
-    return subprocess.run(list(map(str, arguments)), cwd=ROOT, check=True, **kwargs)
-
-
-def build_guide_romfs(work: Path) -> Path:
-    from PIL import Image
-
-    romfs = work / "guide-romfs"
-    romfs.mkdir(exist_ok=True)
-    with Image.open(ROOT / "guide_assets/page1.png") as page:
-        if page.size != (1280, 720):
-            raise SystemExit("page1.png must be 1280x720")
-        (romfs / "page1.rgba").write_bytes(page.convert("RGBA").tobytes())
-    return romfs
-
-
-def horizon_ring(work: Path, config: Path) -> Path:
-    """Select ring's existing AArch64 ELF assembly for the Horizon target."""
-    patch = ROOT / "third_party/ring-horizon.patch"
-    patched = work / ("ring-0.17.14-" + hashlib.sha256(patch.read_bytes()).hexdigest()[:12])
-    if patched.is_dir():
-        return patched
-    cargo_root = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
-    sources = list((cargo_root / "registry/src").glob("*/ring-0.17.14"))
-    if not sources:
-        run("cargo", f"+{TOOLCHAIN}", "fetch", "--config", config)
-        sources = list((cargo_root / "registry/src").glob("*/ring-0.17.14"))
-    if not sources:
-        raise SystemExit("ring 0.17.14 source unavailable after cargo fetch")
-    staged = patched.with_name(patched.name + ".stage")
-    shutil.copytree(sources[0], staged)
-    subprocess.run(["patch", "-p1", "-i", str(patch)], cwd=staged, check=True)
-    staged.rename(patched)
-    return patched
-
-
-def horizon_wgpu(work: Path) -> dict[str, Path]:
-    """Apply the Horizon Vulkan port to the exact crates pinned by VERA20k."""
-    patch = ROOT / "third_party/wgpu-30.0.1-horizon.patch"
-    patch_id = hashlib.sha256(patch.read_bytes()).hexdigest()[:12]
-    patched = work / f"wgpu-{WGPU_VERSION}-{patch_id}"
-    if not patched.is_dir():
-        cargo_root = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
-        with tempfile.TemporaryDirectory(dir=work) as temp:
-            staged = Path(temp)
-            source = staged / "source"
-            source.mkdir()
-            for name, expected in WGPU_ARCHIVES.items():
-                package = f"{name}-{WGPU_VERSION}"
-                archive = f"{package}.crate"
-                cached = next((cargo_root / "registry/cache").glob(f"*/{archive}"), None)
-                if cached is None:
-                    url = f"https://static.crates.io/crates/{name}/{archive}"
-                    with urllib.request.urlopen(url, timeout=60) as response:
-                        cached = staged / archive
-                        cached.write_bytes(response.read())
-                if hashlib.sha256(cached.read_bytes()).hexdigest() != expected:
-                    raise SystemExit(f"Unexpected checksum for {archive}")
-                with tarfile.open(cached) as files:
-                    files.extractall(source, filter="data")
-                (source / package).rename(source / name)
-            subprocess.run(["patch", "-p1", "--fuzz=0", "-i", str(patch)], cwd=source, check=True)
-            source.rename(patched)
-    return {name: patched / name for name in WGPU_ARCHIVES}
-
-
-def normalize_std_lock(lock: Path, patch_names: set[str]) -> bool:
-    """Keep std's own workspace lock from retaining stale `patch.unused` rows.
-
-    Cargo treats `--locked` as authoritative even for build-std. A prior
-    non-applied patch can therefore pin an old libc/memmap2 indefinitely. Drop
-    only unresolved patch rows whose patched package is now expected to apply;
-    normal packages and all unrelated std dependencies stay byte-for-byte.
-    """
-    source = lock.read_text()
-    paragraphs = source.split("[[")
-    kept = [paragraphs[0]]
-    for body in paragraphs[1:]:
-        match = re.match(r'patch\.unused\]\]\nname = "([^"]+)"', body)
-        if match and match.group(1) in patch_names:
-            continue
-        kept.append(body)
-    updated = "[[".join(kept)
-    if updated != source:
-        try:
-            lock.write_text(updated)
-        except OSError as error:
-            print(f"warning: cannot normalize read-only std lock {lock}: {error}", file=sys.stderr)
-            return False
-    return True
+def package(sdk, mode, profile, objects):
+    from verify import check_elf, check_nro
+    artifact = "vera20k-" + ("client-profile" if profile else mode)
+    settings = json.loads((ROOT / f"{TARGET}.json").read_text())
+    # GNU ld resolves the self-referential LLD assertion before relaxation.
+    # Page-align the data and verify the completed ELF's TLS segment instead.
+    script = settings["link-script"].replace(
+        ".tdata ALIGN(MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)))", ".tdata ALIGN(0x1000)")
+    (WORK / "switch.ld").write_text("\n".join(
+        line for line in script.splitlines() if "ASSERT(ADDR(.tdata)" not in line) + "\n")
+    specs = (sdk / "libnx/switch.specs").read_text()
+    default_script = "%:getenv(DEVKITPRO /libnx/switch.ld)"
+    if default_script not in specs:
+        raise SystemExit("Unexpected devkitPro switch.specs")
+    (WORK / "switch.specs").write_text(specs.replace(default_script, "switch.ld"))
+    wrappers = ["-Wl,--wrap=threadCreate"]
+    if profile:
+        wrappers.append("-Wl,--wrap=threadClose")
+    if mode == "core":
+        libraries = ["-lEGL", "-lGLESv2", "-lglapi", "-ldrm_nouveau"]
+    else:
+        nvk = Path(os.environ.get("VERA_SWITCH_NVK_LIB", "")).resolve()
+        if not (nvk / "libvulkan_bh.a").is_file():
+            raise SystemExit("Set VERA_SWITCH_NVK_LIB to the directory containing libvulkan_bh.a")
+        libraries = ["-L", nvk, "-lvulkan_bh", "-lexpat", "-lzstd", "-lz",
+                     "-lmbedtls", "-lmbedx509", "-lmbedcrypto"]
+    elf = WORK / f"{artifact}.elf"
+    run(sdk / "devkitA64/bin/aarch64-none-elf-gcc", *ARCH, "-specs=switch.specs", *wrappers,
+        "-g", *objects, WORK / f"cargo/{TARGET}/release/libvera20k_switch.a",
+        "-L", sdk / "libnx/lib", "-L", sdk / "portlibs/switch/lib",
+        "-Wl,--start-group", *libraries, "-lnx", "-lstdc++", "-lm", "-Wl,--end-group",
+        "-o", elf, cwd=WORK)
+    check_elf(elf, mode)
+    nacp = WORK / f"{artifact}.nacp"
+    suffix = " Profile" if profile else "" if mode == "client" else f" {mode.upper()} Probe"
+    version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
+    run(sdk / "tools/bin/nacptool", "--create", "VERA20K" + suffix, "VERA20K", version, nacp)
+    dist = ROOT / "dist"
+    dist.mkdir(exist_ok=True)
+    nro = dist / f"{artifact}.nro"
+    run(sdk / "tools/bin/elf2nro", elf, nro, f"--nacp={nacp}", f"--icon={ROOT / 'icon.jpg'}")
+    check_nro(nro)
+    print(nro)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", action="store_true", help="Compile-check without linking")
-    frontend = parser.add_mutually_exclusive_group()
-    frontend.add_argument("--gpu", action="store_true",
-                          help="Build the native-window production GPU probe")
-    frontend.add_argument("--client", action="store_true",
-                          help="Build the shared full client as a homebrew .nro")
-    parser.add_argument("--profile-sim", action="store_true",
-                        help="Include the opt-in per-phase simulation profiler (client only)")
-    parser.add_argument("--host-test", action="store_true", help="Run the same core probe on the host")
-    parser.add_argument("--check-libc-abi", action="store_true", help="Compare patched libc against SDK headers")
-    parser.add_argument("--check-client-deps", action="store_true",
-                        help="Audit the desktop client's graphics/window/audio dependencies for Horizon")
-    parser.add_argument("--without-winit", action="store_true",
-                        help="Audit Vulkan/audio for a native Switch frontend instead of the desktop window stack")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--gpu", action="store_true", help="Build the GPU probe")
+    mode.add_argument("--client", action="store_true", help="Build the interactive client")
+    parser.add_argument("--profile-sim", action="store_true", help="Enable client diagnostics")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--host-test", action="store_true", help="Test on the host without an SDK")
+    action.add_argument("--check", action="store_true", help="Compile C and check Rust, without linking")
+    action.add_argument("--prepare-only", action="store_true", help="Stage sources without compiling")
+    parser.add_argument("--crate-cache", type=Path, help="Directory holding the locked .crate archives")
     args = parser.parse_args()
     if args.profile_sim and not args.client:
-        parser.error("--profile-sim currently requires --client")
-    if not (ENGINE_DIR / "Cargo.toml").is_file():
-        raise SystemExit(
-            f"Missing VERA20K engine checkout at {ENGINE_DIR}; "
-            "clone YuriPlanet/vera20k beside vera20k-shell or set VERA_ENGINE_DIR."
-        )
-    os.chdir(ROOT)
-    rust_bin = Path.home() / ".cargo/bin"
-    os.environ["PATH"] = str(rust_bin) + os.pathsep + os.environ["PATH"]
-    pinned = WORKSPACE / "toolchains/switch/bevy-horizon-pinned"
-    default_upstream = pinned if pinned.is_dir() else WORKSPACE / "toolchains/switch/bevy-horizon-reference"
-    upstream = Path(os.environ.get("VERA_SWITCH_UPSTREAM", default_upstream))
-    if not upstream.is_dir():
-        raise SystemExit("Missing bevy-horizon reference; see README.md")
-    revision = subprocess.check_output(["git", "-C", str(upstream), "rev-parse", "HEAD"], text=True).strip()
-    if revision != UPSTREAM_COMMIT:
-        raise SystemExit(f"Expected upstream {UPSTREAM_COMMIT}, found {revision}; preserving checkout")
-    sdk = Path(os.environ.get("DEVKITPRO", WORKSPACE / "toolchains/switch/sdk/opt/devkitpro")).resolve()
-    os.environ["DEVKITPRO"] = str(sdk)
-    os.environ["PATH"] = f"{sdk}/devkitA64/bin:{sdk}/tools/bin:" + os.environ["PATH"]
-    # cc-rs otherwise treats Horizon as the 32-bit Nintendo 3DS target.
-    # Native dependencies such as ring must match the Rust AArch64 objects.
-    os.environ["CC_aarch64_nintendo_horizon"] = str(sdk / "devkitA64/bin/aarch64-none-elf-gcc")
-    os.environ["AR_aarch64_nintendo_horizon"] = str(sdk / "devkitA64/bin/aarch64-none-elf-ar")
-    os.environ["CFLAGS_aarch64_nintendo_horizon"] = "-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE"
-    work = ROOT / "target/switch-build"
-    work.mkdir(parents=True, exist_ok=True)
-    config = work / "cargo.toml"
-    patches = {name: upstream / "patches" / name for name in ["libc", "memmap2", "rustix"]}
-    if args.check_client_deps or args.client:
-        patches["cpal"] = upstream / "patches/cpal"
-    if args.client or (args.check_client_deps and not args.without_winit):
-        patches["winit"] = ROOT / "winit-horizon"
-        patches["rustix"] = upstream / "patches/rustix"
-    if args.check_client_deps or args.gpu or args.client:
-        patches["raw-window-handle"] = upstream / "patches/raw-window-handle"
-        patches.update(horizon_wgpu(work))
-    config.write_text("[patch.crates-io]\n" + "\n".join(
-        f'{name} = {{ path = {json.dumps(str(path))} }}' for name, path in patches.items()) + "\n")
-    if args.client:
-        patched_ring = horizon_ring(work, config)
-        with config.open("a") as fh:
-            fh.write(f'ring = {{ path = {json.dumps(str(patched_ring))} }}\n')
-    # getrandom 0.3.x has no Horizon backend; select the custom backend and
-    # let vera20k-switch provide __getrandom_v03_custom via csrngGetRandomBytes.
-    with config.open("a") as fh:
-        fh.write('\n[target.aarch64-nintendo-horizon]\n'
-                 'rustflags = ["--cfg", "getrandom_backend=\\"custom\\""]\n')
-    if args.check_libc_abi:
-        # Reuse the pinned upstream checker rather than maintaining a second
-        # list of C/Rust layouts. Run its Python body locally, without Docker.
-        source = (upstream / "scripts/check_libc_abi.sh").read_text()
-        source = source.split("python3 - <<'PYIN'\n", 1)[1].rsplit("\nPYIN", 1)[0]
-        source = source.replace("/workspace", str(upstream)).replace("/opt/devkitpro", str(sdk))
-        source = source.replace(str(upstream / "target/libc-abi-check"), str(ROOT / "target/libc-abi-check"))
-        checker = work / "check_libc_abi.py"
-        checker.write_text(source)
-        run(sys.executable, checker, env=dict(os.environ, RUSTUP_TOOLCHAIN=TOOLCHAIN))
-        return
+        parser.error("--profile-sim requires --client")
+    if args.host_test and (args.gpu or args.client):
+        parser.error("--host-test runs the host probe and storage tests only")
+    engine = Path(os.environ.get("VERA_ENGINE_DIR", ROOT.parent.parent / "vera20k")).resolve()
+    os.environ["VERA_ENGINE_DIR"] = str(engine)
+    project = WORK / ("host" if args.host_test else "horizon")
+    stage_project(project, engine, args.host_test)
     if args.host_test:
-        run("cargo", f"+{TOOLCHAIN}", "test", "--lib", "--config", config, "--", "--nocapture")
+        run("cargo", "test", "--lib", "--locked", "--", "--nocapture", cwd=project)
         return
-    sysroot = Path(subprocess.check_output(["rustc", f"+{TOOLCHAIN}", "--print", "sysroot"], text=True).strip())
-    std_manifest = sysroot / "lib/rustlib/src/rust/library/Cargo.toml"
-    std_lock_ready = normalize_std_lock(std_manifest.with_name("Cargo.lock"), {
-        "libc", "memmap2", "rustix", "raw-window-handle", "wgpu", "wgpu-core", "wgpu-hal",
-        "wgpu-core-deps-windows-linux-android",
-    })
-    # build-std uses a separate workspace; patching only the app would silently
-    # compile std against libc's 3DS ABI. Its lock must use the ARM64 patch too.
-    if std_lock_ready:
-        run("cargo", f"+{TOOLCHAIN}", "update", "--manifest-path", std_manifest,
-            "--config", config, "-p", "libc", "--precise", "0.2.190")
-    else:
-        print("warning: skipping std lock update because its source tree is read-only", file=sys.stderr)
-    target = ROOT / "aarch64-nintendo-horizon.json"
-    manifest = []
-    if args.check_client_deps:
-        probe = work / "client-deps"
-        (probe / "src").mkdir(parents=True, exist_ok=True)
-        desktop = (ROOT.parents[1] / "Cargo.toml").read_text()
-        desktop_lock = (ROOT.parents[1] / "Cargo.lock").read_text()
-        versions = {name: re.search(r'\nname = "' + name + r'"\nversion = "([^"]+)"',
-                                    desktop_lock).group(1)
-                    for name in ["wgpu", "winit", "rodio"]}
-        # The first wgpu table is the desktop declaration; Horizon follows it.
-        desktop_dependencies = {}
-        for line in desktop.splitlines():
-            if re.match(r"^(wgpu|winit|rodio)\s*=", line):
-                desktop_dependencies.setdefault(line.split("=", 1)[0].strip(), line)
-        dependencies = list(desktop_dependencies.values())
-        dependencies = [re.sub(r'(?<=")\d[^\"]*(?=")',
-                               "=" + versions[line.split("=", 1)[0].strip()], line, count=1)
-                        for line in dependencies]
-        if args.without_winit:
-            dependencies = [line for line in dependencies if not line.startswith("winit")]
-            dependencies = [
-                f'wgpu = {{ version = "={versions["wgpu"]}", default-features = false, features = ["vulkan", "wgsl"] }}'
-                if line.startswith("wgpu") else line for line in dependencies]
-        (probe / "Cargo.toml").write_text(
-            '[package]\nname="vera20k-client-deps-probe"\nversion="0.0.0"\nedition="2024"\n'
-            '[workspace]\n[dependencies]\n' + "\n".join(dependencies) + "\n")
-        (probe / "src/lib.rs").write_text("// Compile the actual client dependency versions, without desktop app code.\n")
-        manifest = ["--manifest-path", probe / "Cargo.toml"]
-        os.environ["CARGO_TARGET_DIR"] = str(ROOT / "target")
-    selected_feature = "client" if args.client else "gpu" if args.gpu else None
-    selected_features = [selected_feature] if selected_feature else []
-    if args.profile_sim:
-        selected_features.extend(PROFILE_FEATURES.split(","))
-        source_revision = subprocess.check_output(
-            ["git", "-C", str(ROOT), "rev-parse", "--short=12", "HEAD"],
-            text=True,
-        ).strip()
-        os.environ["VERA_SWITCH_BUILD"] = (
-            source_revision + "@" + datetime.now(timezone.utc).isoformat()
-        )
-    features = ["--features", ",".join(selected_features)] if selected_features else []
-    run("cargo", f"+{TOOLCHAIN}", "check" if args.check or args.check_client_deps else "build", *manifest, *features,
-        "--release", "--config", config, "--target", target,
-        "-Zbuild-std=std,panic_abort", "-Zjson-target-spec", "--lib")
-    if args.check or args.check_client_deps:
+    if not os.environ.get("VERA_SWITCH_UPSTREAM") or not args.crate_cache:
+        parser.error("Set VERA_SWITCH_UPSTREAM and pass --crate-cache as described in README.en.md")
+    sdk = Path(os.environ.get("DEVKITPRO", "/opt/devkitpro")).resolve()
+    if not (sdk / "libnx/include/switch.h").is_file():
+        raise SystemExit("Missing libnx headers. Check DEVKITPRO.")
+    native_env(sdk)
+    stage_patches(project, args.crate_cache.resolve(), Path(os.environ["VERA_SWITCH_UPSTREAM"]).resolve())
+    stage_compiler(project)
+    mode = "client" if args.client else "gpu" if args.gpu else "core"
+    features = [] if mode == "core" else ["--features", "telemetry" if args.profile_sim else mode]
+    target = ROOT / f"{TARGET}.json"
+    if args.prepare_only:
+        run("cargo", "metadata", "--locked", "--format-version=1", "--filter-platform", target,
+            "-Zjson-target-spec", *features, stdout=subprocess.DEVNULL, cwd=project)
+        print(project)
         return
-    settings = json.loads(target.read_text())
-    linker_script = work / "switch.ld"
-    # Upstream uses LLD. GNU ld evaluates the self-referential ALIGNOF here
-    # differently; page-align TLS explicitly and keep the alignment assertion.
-    script = settings["link-script"].replace(
-        ".tdata ALIGN(MAX(ALIGNOF(.tdata), ALIGNOF(.tbss)))",
-        ".tdata ALIGN(0x1000)")
-    # GNU ld can evaluate this assertion before its final relaxation/layout.
-    # Check the actual PT_TLS in the finished ELF instead (below).
-    script = "\n".join(line for line in script.splitlines()
-                       if "ASSERT(ADDR(.tdata)" not in line) + "\n"
-    linker_script.write_text(script)
-    specs = work / "switch.specs"
-    original = (sdk / "libnx/switch.specs").read_text()
-    original = original.replace("%:getenv(DEVKITPRO /libnx/switch.ld)", str(linker_script))
-    wrappers = "--wrap=threadCreate" + (" --wrap=threadClose" if args.profile_sim else "")
-    original = original.replace("--nx-module-name", "--nx-module-name " + wrappers)
-    specs.write_text(original)
-    cc = sdk / "devkitA64/bin/aarch64-none-elf-gcc"
-    cxx = sdk / "devkitA64/bin/aarch64-none-elf-g++"
-    artifact = "vera20k-client" if args.client else "vera20k-gpu" if args.gpu else "vera20k-core"
-    version = (CLIENT_VERSION + "-profile") if args.client and args.profile_sim else (
-        CLIENT_VERSION if args.client else "0.1.0"
-    )
-    graphics = ["-DVERA_WGPU"] if args.gpu or args.client else []
-    if args.client:
-        graphics.append("-DVERA_CLIENT")
     if args.profile_sim:
-        graphics.append("-DVERA_PERF")
-    architecture = ["-march=armv8-a+crc+crypto", "-mtune=cortex-a57", "-mtp=soft", "-fPIE"]
-    cflags = [*architecture, *graphics, "-O2", "-g", "-Wall", "-Wextra", "-Werror", "-D__SWITCH__",
-        "-ffunction-sections", "-fdata-sections", "-I", sdk / "libnx/include",
-        "-I", sdk / "portlibs/switch/include"]
-
-    runtime_objects = [work / "runtime.o"]
-    run(cc, *cflags, "-c", "runtime.c", "-o", runtime_objects[0])
-    if args.profile_sim:
-        runtime_objects.append(work / "perf.o")
-        run(cc, *cflags, "-c", "perf.c", "-o", runtime_objects[-1])
-    if args.client:
-        runtime_objects.append(work / "fps_report.o")
-        run(cc, *cflags, "-c", "fps_report.c", "-o", runtime_objects[-1])
-        runtime_objects.append(work / "guide.o")
-        run(cc, *cflags, "-c", "guide.c", "-o", runtime_objects[-1])
-    if args.gpu or args.client:
-        runtime_objects.append(work / "memory.o")
-        run(cc, *cflags, "-c", "memory.c", "-o", runtime_objects[-1])
-    elf = work / f"{artifact}.elf"
-    if args.gpu or args.client:
-        nvk = Path(os.environ.get(
-            "VERA_SWITCH_NVK_LIB", WORKSPACE / "toolchains/switch/bevy-horizon-reference/nvk/lib"))
-        if not (nvk / "libvulkan_bh.a").is_file():
-            raise SystemExit(
-                "Missing localized NVK archive; set VERA_SWITCH_NVK_LIB to the "
-                "directory containing libvulkan_bh.a. See README.md."
-            )
-        libraries = ["-L", nvk, "-Wl,--start-group", "-lvulkan_bh",
-                     "-lexpat", "-lzstd", "-lz", "-lmbedtls", "-lmbedx509",
-                     "-lmbedcrypto", "-lnx", "-Wl,--end-group"]
-    else:
-        libraries = ["-Wl,--start-group", "-lEGL", "-lGLESv2", "-lglapi", "-ldrm_nouveau", "-lnx",
-                     "-Wl,--end-group"]
-    run(cc, *architecture, f"-specs={specs}", "-g", *runtime_objects,
-        "target/aarch64-nintendo-horizon/release/libvera20k_switch.a",
-        "-L", sdk / "libnx/lib", "-L", sdk / "portlibs/switch/lib",
-        *libraries, "-lstdc++", "-lm", "-o", elf)
-    from elftools.elf.elffile import ELFFile
-    with elf.open("rb") as source:
-        image = ELFFile(source)
-        tls = next(segment for segment in image.iter_segments() if segment["p_type"] == "PT_TLS")
-        alignment = tls["p_align"]
-        if not alignment or tls["p_vaddr"] % alignment:
-            raise SystemExit("Final ELF TLS is misaligned")
-        print(f"Final ELF TLS verified: address={tls['p_vaddr']:#x} alignment={alignment}")
-    dist = ROOT / "dist"
-    dist.mkdir(exist_ok=True)
-    nacp = work / f"{artifact}.nacp"
-    title = (
-        "VERA20k Frame Profile" if args.profile_sim
-        else CLIENT_TITLE if args.client
-        else "VERA20k GPU Probe" if args.gpu
-        else "VERA20k Core Probe"
-    )
-    title_id = (
-        PROFILE_TITLE_ID if args.profile_sim
-        else CLIENT_TITLE_ID if args.client
-        else GPU_TITLE_ID if args.gpu else TITLE_ID
-    )
-    run(sdk / "tools/bin/nacptool", "--create", title, CLIENT_AUTHOR, version, nacp,
-        f"--titleid={title_id}")
-    if args.client:
-        configure_client_control(nacp, title_id, title)
-    nro_artifact = "vera20k-client-profile" if args.profile_sim else artifact
-    elf2nro_args = [str(dist / f"{nro_artifact}.nro"), f"--nacp={nacp}",
-        f"--icon={icon_path(ROOT, sdk, artifact)}"]
-    if args.client:
-        guide_romfs = build_guide_romfs(work)
-        elf2nro_args.append(f"--romfsdir={guide_romfs}")
-    run(sdk / "tools/bin/elf2nro", elf, *elf2nro_args)
+        os.environ["VERA_SWITCH_BUILD"] = output("git", "rev-parse", "--short=12", "HEAD")
+    objects = native_objects(sdk, mode, args.profile_sim)
+    action = ["check"] if args.check else ["build", "--release"]
+    run("cargo", *action, "--lib", "--locked", *features, "--target", target,
+        "--target-dir", WORK / "cargo", "-Zbuild-std=std,panic_abort", "-Zjson-target-spec", cwd=project)
+    if not args.check:
+        package(sdk, mode, args.profile_sim, objects)
 
 
 if __name__ == "__main__":

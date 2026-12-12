@@ -1,0 +1,140 @@
+--- a/src/read/extract.rs
++++ b/src/read/extract.rs
+@@ -220,7 +220,18 @@
+ /// Because every hop is resolved relative to the parent directory's open file descriptor
+ /// with `O_NOFOLLOW`, a concurrent symlink swap on any intermediate directory component
+ /// is rejected atomically by the kernel at open time.
+-#[cfg(unix)]
++#[cfg(target_os = "horizon")]
++#[allow(unused_variables)]
++fn open_dir_beneath(
++    dest: &Path,
++    dir_path: &Path,
++    create_and_make_writable: bool,
++) -> std::io::Result<std::os::fd::OwnedFd> {
++    // libnx lacks the no-follow guarantees needed for safe archive extraction.
++    Err(std::io::ErrorKind::Unsupported.into())
++}
++
++#[cfg(all(unix, not(target_os = "horizon")))]
+ fn open_dir_beneath(
+     dest: &Path,
+     dir_path: &Path,
+@@ -1014,6 +1025,18 @@
+
+ /// Remove a partially-written output file anchored beneath `dest` without following
+ /// any concurrently-swapped intermediate directory symlinks or junctions.
++#[cfg(target_os = "horizon")]
++#[allow(unused_variables)]
++pub(crate) fn remove_outfile_beneath(
++    dest: &Path,
++    outpath: &Path,
++    outfile: std::fs::File,
++) -> std::io::Result<()> {
++    // libnx lacks the no-follow guarantees needed for safe archive extraction.
++    Err(std::io::ErrorKind::Unsupported.into())
++}
++
++#[cfg(not(target_os = "horizon"))]
+ pub(crate) fn remove_outfile_beneath(
+     dest: &Path,
+     outpath: &Path,
+@@ -1145,6 +1168,19 @@
+ /// to `outpath` beneath `dest` while pinning all destination parent directories.
+ #[cfg_attr(not(any(unix, windows)), allow(unused_variables))]
+ // `staging_root` and `dest` are only needed on platforms with dirfd/handle anchoring.
++#[cfg(target_os = "horizon")]
++#[allow(unused_variables)]
++pub(crate) fn move_staged_file_beneath(
++    dest: &Path,
++    staging_root: &Path,
++    from: &Path,
++    outpath: &Path,
++) -> std::io::Result<()> {
++    // libnx lacks the no-follow guarantees needed for safe archive extraction.
++    Err(std::io::ErrorKind::Unsupported.into())
++}
++
++#[cfg(not(target_os = "horizon"))]
+ pub(crate) fn move_staged_file_beneath(
+     dest: &Path,
+     staging_root: &Path,
+@@ -1387,7 +1423,18 @@
+     }
+ }
+
+-#[cfg(unix)]
++#[cfg(target_os = "horizon")]
++#[allow(unused_variables)]
++fn create_outfile_beneath(
++    dest: &Path,
++    outpath: &Path,
++    unix_mode: Option<u32>,
++) -> std::io::Result<std::fs::File> {
++    // libnx lacks the no-follow guarantees needed for safe archive extraction.
++    Err(std::io::ErrorKind::Unsupported.into())
++}
++
++#[cfg(all(unix, not(target_os = "horizon")))]
+ fn create_outfile_beneath(
+     dest: &Path,
+     outpath: &Path,
+@@ -1492,6 +1539,18 @@
+ /// for a symbolic link or hard link.
+ #[cfg_attr(not(unix), allow(unused_variables))]
+ // `unix_mode` only applies on Unix targets (`create_outfile_beneath` / `OpenOptions::mode`).
++#[cfg(target_os = "horizon")]
++#[allow(unused_variables)]
++pub(crate) fn create_outfile(
++    outpath: &Path,
++    unix_mode: Option<u32>,
++    destination: Option<&Path>,
++) -> std::io::Result<std::fs::File> {
++    // libnx lacks the no-follow guarantees needed for safe archive extraction.
++    Err(std::io::ErrorKind::Unsupported.into())
++}
++
++#[cfg(not(target_os = "horizon"))]
+ pub(crate) fn create_outfile(
+     outpath: &Path,
+     unix_mode: Option<u32>,
+@@ -1672,7 +1731,18 @@
+     Ok(())
+ }
+
+-#[cfg(unix)]
++#[cfg(target_os = "horizon")]
++#[allow(unused_variables)]
++fn set_permissions_dirfd_entry(
++    dirfd: &std::os::fd::OwnedFd,
++    name: &std::ffi::CStr,
++    mode: std::fs::Permissions,
++) -> std::io::Result<()> {
++    // libnx lacks the no-follow guarantees needed for safe archive extraction.
++    Err(std::io::ErrorKind::Unsupported.into())
++}
++
++#[cfg(all(unix, not(target_os = "horizon")))]
+ fn set_permissions_dirfd_entry(
+     dirfd: &std::os::fd::OwnedFd,
+     name: &std::ffi::CStr,
+@@ -1838,7 +1908,18 @@
+     }
+ }
+
+-#[cfg(unix)]
++#[cfg(target_os = "horizon")]
++#[allow(unused_variables)]
++pub(crate) fn set_permissions_no_follow_symlink(
++    path: &Path,
++    mode: std::fs::Permissions,
++    destination: Option<&Path>,
++) -> std::io::Result<()> {
++    // libnx lacks the no-follow guarantees needed for safe archive extraction.
++    Err(std::io::ErrorKind::Unsupported.into())
++}
++
++#[cfg(all(unix, not(target_os = "horizon")))]
+ pub(crate) fn set_permissions_no_follow_symlink(
+     path: &Path,
+     mode: std::fs::Permissions,

@@ -8,19 +8,17 @@ use std::path::Path;
 use std::time::Duration;
 
 use vera20k_core::headless_scenario::{HeadlessScenario, battle_session, load_session};
-use vera20k_core::map::houses::HouseColorMap;
 use vera20k_core::sim::command::{Command, CommandEnvelope};
 use vera20k_core::sim::world::{FrameEffects, LifecycleOutput, TickLane};
 use vera20k_core::skirmish_launch::{AiDifficulty, LaunchCountry};
 
-// Match the desktop client's fixed step (src/app/types.rs), rather than the
-// slower digest tool cadence in headless_scenario::tick.
-pub const TICK_MS: u32 = 22;
+// Host pacing and elapsed game time use different clocks.
+use vera20k_core::util::fixed_math::{RA2_LOGIC_FRAMES_PER_SECOND, SIM_TICK_HZ};
+const TICK_MS: u32 = 1000 / SIM_TICK_HZ;
 const MAX_CATCH_UP: u32 = 8;
 
 pub struct SwitchMatch {
     pub scenario: HeadlessScenario,
-    pub colors: HouseColorMap,
     accumulated: Duration,
     pub frames_advanced: u64,
     pub bootstrap_frames: u64,
@@ -48,19 +46,8 @@ impl SwitchMatch {
         if scenario.sim().session().current_house().is_none() {
             return Err("scenario did not publish a local House".into());
         }
-        let roster = vera20k_core::map::houses::parse_house_roster(
-            &scenario.map.ini,
-            scenario.runtime.resources.rules.color_schemes.as_slice(),
-            Some(&scenario.runtime.resources.rules),
-        );
-        let colors = vera20k_core::map::houses::house_color_map_for_launch_session(
-            &session,
-            &roster,
-            scenario.runtime.resources.rules.color_schemes.as_slice(),
-        );
         let mut game = Self {
             scenario,
-            colors,
             accumulated: Duration::ZERO,
             frames_advanced: 0,
             bootstrap_frames: 0,
@@ -146,7 +133,7 @@ impl SwitchMatch {
                     &due_commands,
                     TICK_MS,
                     TickLane::Ordinary,
-                    FrameEffects::default(),
+                    &mut FrameEffects::default(),
                 )
                 .map_err(|error| format!("Switch simulation frame: {error:?}"))?;
             lifecycle.extend(output.lifecycle_outputs);
@@ -166,49 +153,10 @@ impl SwitchMatch {
     }
 }
 
-pub fn write_interactive_map(directory: &Path) -> Result<std::path::PathBuf, std::io::Error> {
-    std::fs::create_dir_all(directory)?;
-    let source = include_str!("../../../tools/map_observation/examples/ai_dred_bombard.map");
-    let mut section = None;
-    let mut map = String::with_capacity(source.len());
-    for line in source.lines() {
-        if line.starts_with('[') {
-            if section == Some("units") {
-                // Land south of the harbor, clear of the building footprints.
-                // An ordinary HTNK exercises independent hull, turret and barrel.
-                // The local AMCV is the authored source of the local base; the
-                // native reader admits it and `DeployMcv` converts it into a
-                // Construction Yard.
-                map.push_str("4=<human player>,AMCV,256,40,40,64,Guard,None,0,-1,0,-1,1,1\n");
-                map.push_str("5=<human player>,HTNK,256,40,43,64,Guard,None,0,-1,0,-1,1,1\n");
-            }
-            section = line.eq_ignore_ascii_case("[Units]").then_some("units");
-            section = section.or_else(|| {
-                line.eq_ignore_ascii_case("[Structures]")
-                    .then_some("structures")
-            });
-        }
-        // FromName50C170 resolves the generated human House's scenario name,
-        // "<human player>". "Player" is its internal key, not its map name.
-        // Keep the authored Structures with the generated Computer House:
-        // nonzero-game-mode loading intentionally skips current-House
-        // buildings, and an empty AI House would reach the multiplayer defeat
-        // gate during the command regression.
-        if section == Some("units") {
-            map.push_str(&line.replacen("=Computer,", "=<human player>,", 1));
-        } else {
-            map.push_str(line);
-        }
-        map.push('\n');
-    }
-    let path = directory.join("switch-command.map");
-    std::fs::write(&path, map)?;
-    Ok(path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scenario::write_interactive_map;
     use vera20k_core::assets::asset_manager::AssetManager;
 
     #[test]
@@ -274,7 +222,11 @@ mod tests {
             entity_ids: vec![id],
             additive: false
         }));
-        assert_eq!(game.advance(Duration::from_millis(21)).unwrap(), 0);
+        assert_eq!(
+            game.advance(Duration::from_millis(u64::from(TICK_MS - 1)))
+                .unwrap(),
+            0
+        );
         assert_eq!(game.advance(Duration::from_millis(1)).unwrap(), 1);
         assert!(
             game.scenario
@@ -282,6 +234,7 @@ mod tests {
                 .entities()
                 .get(id)
                 .unwrap()
+                .seldom
                 .selection
                 .is_selected()
         );
@@ -302,9 +255,12 @@ mod tests {
             "a queued order must move the live ship"
         );
         assert_eq!(game.frames_advanced, 181);
+        let frames = game.bootstrap_frames + game.frames_advanced;
+        let session = game.scenario.sim().session();
+        assert_eq!(u64::from(session.binary_frame()), frames);
         assert_eq!(
-            game.scenario.sim().session().total_sim_ms(),
-            (game.bootstrap_frames + 181) * u64::from(TICK_MS)
+            session.total_sim_ms(),
+            frames * 1000 / u64::from(RA2_LOGIC_FRAMES_PER_SECOND)
         );
         std::fs::remove_dir_all(root).unwrap();
     }

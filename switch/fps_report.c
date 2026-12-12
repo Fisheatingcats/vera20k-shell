@@ -1,4 +1,7 @@
 #include <switch.h>
+#ifdef VERA_PERF
+#include "memory.h"
+#endif
 #include <stddef.h>
 #include <stdatomic.h>
 #include <stdarg.h>
@@ -114,7 +117,7 @@ static FpsPrefix *connect_page(void) {
     if (!shmemGetAddr(&memory)) {
         Handle handle = INVALID_HANDLE;
         result = serviceDispatch(&service, 7, .in_send_pid = true,
-            .out_handle_attrs = { SfOutHandleAttr_HipcCopy }, .out_handles = &handle);
+            .out_handle_attrs = { .attr0 = SfOutHandleAttr_HipcCopy }, .out_handles = &handle);
         if (R_SUCCEEDED(result)) {
             shmemLoadRemote(&memory, handle, PAGE_BYTES, Perm_Rw);
             result = shmemMap(&memory);
@@ -224,6 +227,22 @@ void platform_fps_start(void) {
 void platform_report_present(u32 width, u32 height) {
     const u64 now = armGetSystemTick();
     const u64 frequency = armGetSystemTickFreq();
+#ifdef VERA_PERF
+    // Local timing works without a shared FPS service.
+    static u64 started, frames;
+    if (!started) started = now;
+    ++frames;
+    if (frequency && now - started >= frequency * 10) {
+        VeraMemorySnapshot snapshot;
+        platform_memory_snapshot(&snapshot);
+        fps_log("Frame window presents=%llu wall_ms=%.2f top_free=%llu malloc_fallbacks=%llu",
+            (unsigned long long)(frames - 1), 1000.0 * (now - started) / frequency,
+            (unsigned long long)snapshot.heap_top_free,
+            (unsigned long long)snapshot.region_fallbacks);
+        frames = 1;
+        started = now;
+    }
+#endif
     // Starting the connector maps a thread stack, which can fail while memory
     // is tight; keep that out of the report lock's critical section.
     if (!connector_started && now >= retry_thread_at) {

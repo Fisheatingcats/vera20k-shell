@@ -1,4 +1,4 @@
-// Build with -I platform/switch/tests/include and run the resulting executable.
+// Build with -I tests/include and run the resulting executable.
 #include <assert.h>
 #include <malloc.h>
 #include <string.h>
