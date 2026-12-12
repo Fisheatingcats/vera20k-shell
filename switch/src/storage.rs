@@ -11,8 +11,7 @@ pub(crate) fn profile(root: &Path, uid: Option<[u64; 2]>) -> PathBuf {
     root.join("profiles").join(name)
 }
 
-/// A relative retail path works with libnx device prefixes. The four parents
-/// of /switch/vera20k/profiles/<user> lead back to the root of the SD card.
+/// After chdir selects the SD card, /game resolves from its root.
 pub(crate) fn prepare(dir: &Path) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let config = dir.join("config.toml");
@@ -25,7 +24,7 @@ pub(crate) fn prepare(dir: &Path) -> io::Result<()> {
         .truncate(true)
         .write(true)
         .open(&stage)?;
-    file.write_all(b"[paths]\nra2_dir = \"../../../../game\"\nsettings_dir = \".\"\n")?;
+    file.write_all(b"[paths]\nra2_dir = \"/game\"\nsettings_dir = \".\"\n")?;
     file.flush()?;
     drop(file);
     fs::rename(stage, config)
@@ -49,8 +48,6 @@ mod tests {
         let root = std::env::temp_dir().join(format!("vera20k-profile-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let card = fs::canonicalize(&root).unwrap();
-        let game = card.join("game");
-        fs::create_dir(&game).unwrap();
         let dir = profile(&card.join("switch/vera20k"), None);
         prepare(&dir).unwrap();
         let config = vera20k_core::util::config::GameConfig::load_from(
@@ -59,7 +56,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(fs::canonicalize(config.paths.settings_dir()).unwrap(), dir);
-        assert_eq!(fs::canonicalize(&config.paths.ra2_dir).unwrap(), game);
+        assert_eq!(config.paths.ra2_dir, Path::new("/game"));
         fs::write(dir.join("config.toml"), "personal settings").unwrap();
         prepare(&dir).unwrap();
         assert_eq!(

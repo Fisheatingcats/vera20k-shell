@@ -9,3 +9,5 @@ The shell's [winit backend](winit-horizon/) adapts the winit 0.30.12 API under A
 The public [libnx](https://github.com/switchbrew/libnx) headers and devkitPro toolchain provide the console runtime. No proprietary SDK files or game assets are included.
 
 The zip 9.8.1 patch returns an unsupported-operation error for filesystem extraction routines that require no-follow semantics unavailable on Horizon. The engine can still read archive entries and apply its own checks. The crate's MIT license is included in its source archive.
+
+The private Rust standard library patch supplies the NRO executable path, presents the active SD device as a Unix root and uses the shell's replacement helper for ordinary renames. The tempfile 3.27.0 patch uses libnx's native no-replace rename when a fresh name is required. Rust and tempfile retain their upstream MIT and Apache-2.0 notices. The replacement and detached worker helpers follow the pinned bevy-horizon compatibility code under its MIT license. The worker cleanup uses libnx's newlib adapter, which places the libnx Thread first in each pthread allocation.

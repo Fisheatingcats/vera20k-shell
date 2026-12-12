@@ -30,6 +30,9 @@ rayon = "1.11"
 anyhow = { version = "1", optional = true }
 log = { version = "0.4", optional = true }
 
+[dev-dependencies]
+vera20k-app-services = { path = "../../vera20k/src/app/services_layer" }
+
 [profile.release]
 panic = "abort"
 opt-level = 2

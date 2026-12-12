@@ -1,0 +1,29 @@
+--- a/src/file/imp/unix.rs
++++ b/src/file/imp/unix.rs
+@@ -5,6 +5,7 @@
+ use crate::util;
+ use std::path::Path;
+
++#[cfg(not(target_os = "horizon"))]
+ use {
+     rustix::fs::{rename, unlink},
+     std::fs::hard_link,
+@@ -91,6 +92,18 @@
+     Ok(new_file)
+ }
+
++// libnx rename atomically claims a new SD name. Hard links are unavailable.
++// std's separate replacement path is reserved for intentional overwrites.
++#[cfg(target_os = "horizon")]
++pub fn persist(old_path: &Path, new_path: &Path, overwrite: bool) -> io::Result<()> {
++    if overwrite {
++        fs::rename(old_path, new_path)
++    } else {
++        rustix::fs::rename(old_path, new_path).map_err(Into::into)
++    }
++}
++
++#[cfg(not(target_os = "horizon"))]
+ pub fn persist(old_path: &Path, new_path: &Path, overwrite: bool) -> io::Result<()> {
+     if overwrite {
+         rename(old_path, new_path)?;

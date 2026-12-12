@@ -51,7 +51,7 @@ fn run() -> Result<i32> {
     crate::scenario::prepare(&dir).context("prepare GPU test map")?;
     std::env::set_current_dir(&dir).context("enter SD profile")?;
     anyhow::ensure!(
-        vera20k::util::platform_dir::set(dir),
+        vera20k::util::platform_dir::set(std::env::current_dir()?),
         "SD profile already initialized"
     );
     let path = vera20k::entry::init_logging();

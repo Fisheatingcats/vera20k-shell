@@ -4517,6 +4517,7 @@ dependencies = [
  "log",
  "rayon",
  "vera20k",
+ "vera20k-app-services",
  "vera20k-core",
  "wgpu",
  "winit",

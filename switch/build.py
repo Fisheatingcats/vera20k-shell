@@ -36,7 +36,8 @@ def stage_project(project, engine, host):
     project.mkdir(parents=True, exist_ok=True)
     manifest = (ROOT / "Cargo.toml").read_text()
     # Quote paths as TOML strings, including paths with spaces or backslashes.
-    for dep in tomllib.loads(manifest)["dependencies"].values():
+    package = tomllib.loads(manifest)
+    for dep in (package["dependencies"] | package["dev-dependencies"]).values():
         if isinstance(dep, dict) and "path" in dep:
             path = dep["path"]
             absolute = engine / Path(path).relative_to("../../vera20k")
@@ -80,12 +81,14 @@ def stage_patches(project, cache, upstream):
                    "patches/memmap2/src/horizon.rs", stdout=subprocess.PIPE).stdout
         with tarfile.open(fileobj=io.BytesIO(data)) as archive:
             archive.extractall(stage, filter="data")
+        extract_crate(cache, stage, "tempfile", "3.27.0")
         extract_crate(cache, stage, "zip", "9.8.1")
         extract_crate(cache, stage, "memmap2", "0.9.12")
         shutil.copyfile(stage / "patches/memmap2/src/horizon.rs", stage / "memmap2/src/horizon.rs")
         for name in WGPU:
             extract_crate(cache, stage, name, "31.0.1")
-        for directory, name in [(stage / "zip", "zip-9.8.1"),
+        for directory, name in [(stage / "tempfile", "tempfile-3.27.0"),
+                                (stage / "zip", "zip-9.8.1"),
                                 (stage / "memmap2", "memmap2-0.9.12"),
                                 (stage, "wgpu-31.0.1")]:
             run("patch", "-p1", "-F", "0", "-i", ROOT / f"third_party/{name}-horizon.patch",
@@ -94,7 +97,7 @@ def stage_patches(project, cache, upstream):
             shutil.rmtree(dest)
         stage.rename(dest)
     paths = {name: dest / "patches" / name for name in PATCHES}
-    paths.update({name: dest / name for name in ("zip", "memmap2", *WGPU)})
+    paths.update({name: dest / name for name in ("tempfile", "zip", "memmap2", *WGPU)})
     paths["winit"] = ROOT / "winit-horizon"
     config = project / ".cargo/config.toml"
     config.parent.mkdir(exist_ok=True)
@@ -118,19 +121,12 @@ def stage_compiler(project):
     rustc = copy / "bin/rustc"
     if Path(output(rustc, "--print", "sysroot")).resolve() != copy.resolve():
         raise SystemExit("Expected the private compiler sysroot")
-    # The pinned nightly has no current_exe implementation on Horizon.
-    paths = library / "std/src/sys/paths/unix.rs"
-    text = (installed / paths).read_text()
-    key = '#[cfg(any(target_os = "espidf", target_os = "horizon", target_os = "vita"))]'
-    if text.count(key) != 1:
-        raise SystemExit("Unexpected rust-src version for Horizon")
-    (copy / paths).write_text(text.replace(key, '''#[cfg(target_os = "horizon")]
-pub fn current_exe() -> io::Result<PathBuf> {
-    crate::env::var_os("VERA20K_NRO_PATH").map(PathBuf::from).map(Ok)
-        .unwrap_or_else(crate::sys::pal::unsupported)
-}
-
-#[cfg(any(target_os = "espidf", target_os = "vita"))]'''))
+    if copy.is_symlink() or copy.samefile(installed):
+        raise SystemExit("Expected a separate, local copy of rust-src")
+    for path in ["std/src/sys/paths/unix.rs", "std/src/sys/fs/unix.rs"]:
+        shutil.copyfile(installed / library / path, copy / library / path)
+    run("patch", "-p1", "-F", "0", "-i", ROOT / "third_party/rust-std-horizon.patch",
+        cwd=copy / library, stdin=subprocess.DEVNULL)
     os.environ.update(RUSTC=str(rustc), RUSTDOC=str(copy / "bin/rustdoc"), RUSTUP_TOOLCHAIN=TOOLCHAIN)
     # Force the ARM64 newlib ABI in std as well as the application.
     lock = library / "Cargo.lock"
@@ -155,7 +151,7 @@ def native_env(sdk):
 
 
 def native_objects(sdk, mode, profile):
-    files = ["runtime"]
+    files = ["runtime", "storage", "thread_reap"]
     flags = []
     if mode == "gpu":
         flags.append("-DVERA_GPU_PROBE")

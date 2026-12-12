@@ -15,7 +15,7 @@ class BuildTests(unittest.TestCase):
             root = Path(tmp)
             engine = root / "my engine"
             original = tomllib.loads((build.ROOT / "Cargo.toml").read_text())
-            for dep in original["dependencies"].values():
+            for dep in (original["dependencies"] | original["dev-dependencies"]).values():
                 if isinstance(dep, dict) and "path" in dep:
                     folder = engine / Path(dep["path"]).relative_to("../../vera20k")
                     folder.mkdir(parents=True, exist_ok=True)
@@ -24,7 +24,7 @@ class BuildTests(unittest.TestCase):
                 project = root / ("host" if host else "cross")
                 build.stage_project(project, engine, host)
                 staged = tomllib.loads((project / "Cargo.toml").read_text())
-                for dep in staged["dependencies"].values():
+                for dep in (staged["dependencies"] | staged["dev-dependencies"]).values():
                     if isinstance(dep, dict) and "path" in dep:
                         self.assertTrue(Path(dep["path"]).is_relative_to(engine))
                         self.assertTrue((Path(dep["path"]) / "Cargo.toml").is_file())

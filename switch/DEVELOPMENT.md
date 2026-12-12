@@ -1,6 +1,6 @@
 # Building the Switch homebrew shell
 
-Clone the [VERA20K engine](https://github.com/YuriPlanet/vera20k) beside this repository. The shell requires the Horizon support in [engine PR #6198](https://github.com/YuriPlanet/vera20k/pull/6198). The lockfiles were checked against engine commit `651b10f8d7bd6ee439c1a5e9d85c3a7a21bae7ad`. The merge of that PR on `main` includes the same changes.
+Clone the [VERA20K engine](https://github.com/YuriPlanet/vera20k) beside this repository. The shell requires the Horizon support in [engine PR #6198](https://github.com/YuriPlanet/vera20k/pull/6198). The lockfiles were checked against engine commit `df7c87098be31ce42daf9d34d51aa28694f515e6`.
 
 Run commands from `vera20k-shell/switch` with Python 3.12+, Git, patch and rustup installed. Set `VERA_ENGINE_DIR` to an absolute path for another checkout of that revision.
 
@@ -29,9 +29,9 @@ cache="$(dirname "$(ls "${CARGO_HOME:-$HOME/.cargo}"/registry/cache/index.crates
 python build.py --client --crate-cache "$cache" --check
 ```
 
-The `cargo fetch` line assumes the sibling layout. With an engine override, first run `python build.py --host-test` and use `cargo fetch --locked --manifest-path target/switch-build/host/Cargo.toml`. A registry mirror may put the five source archives in a different cache directory.
+The `cargo fetch` line assumes the sibling layout. With an engine override, first run `python build.py --host-test` and use `cargo fetch --locked --manifest-path target/switch-build/host/Cargo.toml`. A registry mirror may put the six source archives in a different cache directory.
 
-`--prepare-only` checks the dependency graph without compiling. The host and Horizon manifests are staged separately under `target/switch-build/`. The builder verifies the published crate archives against `Cargo.lock`, applies the local patches, and uses `Horizon.lock` with those sources. The target needs a private copy of the pinned Rust compiler and rust-src for the ARM64 libc ABI and executable path. The original toolchain and the engine checkout are left unchanged.
+`--prepare-only` checks the dependency graph without compiling. The host and Horizon manifests are staged separately under `target/switch-build/`. The builder verifies the published crate archives against `Cargo.lock`, applies the local patches, and uses `Horizon.lock` with those sources. The target needs a private copy of the pinned Rust compiler and rust-src for the ARM64 libc ABI, device paths and file replacement. The original toolchain and the engine checkout are left unchanged.
 
 Build NVK on Linux with Docker or Podman. Use the disposable checkouts below. The graphics patch must follow the pinned upstream series because it extends the shader cache key added there. The upstream script applies patches in filename order.
 
@@ -78,11 +78,13 @@ The profile build logs ten-second presentation windows even without an external 
 ```sh
 python3 -m unittest discover -s tests
 mkdir -p target/host-tests
-for name in memory perf fps_report; do
+for name in memory perf fps_report storage thread_reap; do
   cc -std=gnu2x -Wall -Wextra -Werror -Itests/include "tests/${name}_test.c" -o "target/host-tests/$name"
 done
 target/host-tests/memory
 target/host-tests/perf
+target/host-tests/storage
+target/host-tests/thread_reap
 for mode in local start retry session-limit stale-magic publish publish-offset; do
   target/host-tests/fps_report "$mode"
 done

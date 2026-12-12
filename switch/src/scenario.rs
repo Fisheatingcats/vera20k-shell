@@ -1,7 +1,7 @@
 //! One authored scenario for the host regression and the on-device GPU test.
 use std::path::Path;
 
-#[cfg(feature = "gpu")]
+#[cfg(any(test, feature = "gpu"))]
 pub fn prepare(dir: &Path) -> std::io::Result<()> {
     write_interactive_map(dir)?;
     // The engine reads the loose scenario beside spawn.ini. Only the probe
@@ -15,6 +15,7 @@ PlayerCount=1
 Side=0
 Color=0
 AIPlayers=1
+SpecialHouseIsAlly=No
 Bases=no
 UnitCount=0
 ShortGame=no
@@ -66,4 +67,23 @@ pub fn write_interactive_map(directory: &Path) -> Result<std::path::PathBuf, std
     let path = directory.join("switch-command.map");
     std::fs::write(&path, map)?;
     Ok(path)
+}
+
+#[test]
+fn gpu_scenario_opens_as_an_offline_skirmish() {
+    use vera20k_app_services::app::frontend::cncnet_spawn::{SpawnGame, SpawnRequest};
+    let root = std::env::temp_dir().join(format!("vera20k-gpu-{}", std::process::id()));
+    std::fs::create_dir(&root).unwrap();
+    prepare(&root).unwrap();
+    let request = SpawnRequest::read(&root.join("spawn.ini")).expect("GPU launch file");
+    let SpawnGame::Skirmish(session) = request.game else {
+        panic!("expected offline skirmish")
+    };
+    let map = session.selected_map_file.expect("loose probe scenario");
+    assert_eq!(
+        Path::new(&map).canonicalize().unwrap(),
+        root.join("switch-command.map").canonicalize().unwrap()
+    );
+    assert_eq!(session.opponents.len(), 1);
+    std::fs::remove_dir_all(root).unwrap();
 }

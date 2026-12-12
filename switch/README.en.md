@@ -15,6 +15,11 @@ This experimental shell builds a standalone homebrew `.nro`. The client still ne
 The shell uses the SD card. It never mounts the save area of the game used to open the homebrew menu.
 
 - Profiles live under `SD:/switch/vera20k/profiles/`. A preselected user gets a folder named with the full 32-digit hexadecimal account ID. Launches without a preselected user share the **local** folder.
-- Each profile has its own settings, saves and `logs/ra2.log`. First launch creates `config.toml` if missing. The default `../../../../game` resolves from the profile to the game folder on the card.
+- Each profile has its own settings, saves and `logs/ra2.log`. First launch creates `config.toml` if missing. The default `/game` points to the game folder at the root of the SD card.
 - Earlier ports’ data is not imported automatically. Back up your files before testing. To update the client, replace only the NRO.
 - A startup error may leave `SD:/switch/vera20k/client.last-error.txt`. Remove personal information before sharing log excerpts.
+
+
+### Recovering an interrupted save
+
+Creating a new save refuses a name collision. To replace a save, the shell moves the old file aside until the replacement lands. If power is lost between those moves, look for the original filename with `.vera20k-previous` appended. With VERA20K closed, back up both files and remove that suffix from the backup only if the original name is missing.

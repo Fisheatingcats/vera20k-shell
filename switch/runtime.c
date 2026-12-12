@@ -15,6 +15,7 @@
 #endif
 
 extern int rust_main(void);
+extern void vera20k_reap_workers(void);
 extern void *__aarch64_read_tp(void);
 #ifdef VERA_CLIENT
 extern u32 __nx_applet_exit_mode;
@@ -130,6 +131,7 @@ int main(int argc, char **argv) {
     platform_perf_thread_enter("main");
 #endif
     int status = rust_main();
+    vera20k_reap_workers();
 #ifdef VERA_CLIENT
     AppletType type = appletGetAppletType();
     if (type == AppletType_Application || type == AppletType_SystemApplication) {
@@ -207,6 +209,12 @@ void platform_console_init(void) {
     hidInitializeKeyboard();
 }
 bool platform_running(void) {
+    static u64 last_sweep;
+    u64 tick = armGetSystemTick();
+    if (tick - last_sweep >= armGetSystemTickFreq()) {
+        vera20k_reap_workers();
+        last_sweep = tick;
+    }
 #ifdef VERA_PERF
     platform_perf_poll();
 #endif
