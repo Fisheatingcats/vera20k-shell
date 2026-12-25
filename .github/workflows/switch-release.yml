@@ -1,0 +1,147 @@
+name: Nintendo Switch release NRO
+
+# The official Nintendo Switch homebrew NRO for an engine release: built from
+# this repository and the engine (YuriPlanet/vera20k) at engine_ref, attested,
+# and published as a release of this repository.
+# Run it by hand after the engine's own Release workflow has published the build:
+#   gh workflow run switch-release.yml -f engine_ref=v0.5.2
+# engine_ref must be the tag of a published engine release whose commit is on
+# the engine's main. A dev build's tag gives a pre-release; a stable tag gives
+# a draft, published by hand once the NRO has been tested on hardware
+# (switch/DEVELOPMENT.md).
+on:
+  workflow_dispatch:
+    inputs:
+      engine_ref:
+        description: Engine release tag to package (vX.Y.Z, or a dev build's vX.Y.Z-YYYYMMDD-HHMMSS)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: switch-release-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      engine_commit: ${{ steps.names.outputs.engine_commit }}
+      version: ${{ steps.names.outputs.version }}
+      stamp: ${{ steps.names.outputs.stamp }}
+      filename: ${{ steps.names.outputs.filename }}
+      tag: ${{ steps.names.outputs.tag }}
+      prerelease: ${{ steps.names.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the engine release
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENGINE_REF: ${{ inputs.engine_ref }}
+        run: |
+          set -euo pipefail
+          [[ $ENGINE_REF =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9]{8}-[0-9]{6})?$ ]] \
+            || { echo "::error::engine_ref must be an engine release tag (vX.Y.Z or vX.Y.Z-YYYYMMDD-HHMMSS)"; exit 1; }
+          gh release view "$ENGINE_REF" -R YuriPlanet/vera20k --json isDraft --jq '.isDraft == false' | grep -qx true \
+            || { echo "::error::$ENGINE_REF is not a published release of YuriPlanet/vera20k"; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: YuriPlanet/vera20k
+          ref: ${{ inputs.engine_ref && format('refs/tags/{0}', inputs.engine_ref) || 'main' }}
+          path: engine
+          persist-credentials: false
+      - name: Identify this build
+        id: names
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENGINE_REF: ${{ inputs.engine_ref }}
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("engine/Cargo.toml", "rb"))["package"]["version"])')
+          engine_commit=$(git -C engine rev-parse HEAD)
+          if [[ -n ${ENGINE_REF:-} ]]; then
+            status=$(gh api "repos/YuriPlanet/vera20k/compare/main...$engine_commit" --jq .status)
+            [[ $status == identical || $status == behind ]] \
+              || { echo "::error::$ENGINE_REF ($engine_commit) is not on the engine's main ($status)"; exit 1; }
+          fi
+          if [[ ${ENGINE_REF:-} =~ ^v[0-9]+\.[0-9]+\.[0-9]+-([0-9]{8}-[0-9]{6})$ ]]; then
+            stamp=${BASH_REMATCH[1]}
+          else
+            stamp=$(date -u +%Y%m%d-%H%M%S)
+          fi
+          prerelease=true
+          if [[ ${ENGINE_REF:-} =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            [[ $ENGINE_REF == "v$version" ]] || { echo "::error::$ENGINE_REF holds version $version"; exit 1; }
+            prerelease=false
+          fi
+          {
+            echo "engine_commit=$engine_commit"
+            echo "version=$version"
+            echo "stamp=$stamp"
+            echo "filename=vera20k-$version-switch-$stamp-${engine_commit:0:7}.nro"
+            echo "tag=switch-v$version-$stamp"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: prepare
+    uses: ./.github/workflows/switch-nro.yml
+    with:
+      engine_ref: ${{ needs.prepare.outputs.engine_commit }}
+      release: true
+      version: ${{ needs.prepare.outputs.version }}
+      filename: ${{ needs.prepare.outputs.filename }}
+
+  publish:
+    needs: [prepare, build]
+    if: github.repository == 'YuriPlanet/vera20k-shell' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: switch-nro
+          path: dist
+      - name: Check the NRO
+        env:
+          FILENAME: ${{ needs.prepare.outputs.filename }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          test "$(find dist -mindepth 1 | wc -l)" -eq 1 && test -f "dist/$FILENAME" && test ! -L "dist/$FILENAME" \
+            || { echo "!! dist/ must hold exactly $FILENAME" >&2; exit 1; }
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/vera20k-*.nro
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          ENGINE_REF: ${{ inputs.engine_ref }}
+          ENGINE_COMMIT: ${{ needs.prepare.outputs.engine_commit }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          flags=(--draft)
+          [[ $PRERELEASE == true ]] && flags=(--prerelease)
+          cat > notes.md <<EOF
+          VERA20K $VERSION for Nintendo Switch homebrew (\`.nro\`).
+
+          Built from engine [$ENGINE_REF](https://github.com/YuriPlanet/vera20k/tree/$ENGINE_COMMIT) and this repository at $GITHUB_SHA.
+          Copy the \`.nro\` to \`SD:/switch/vera20k/vera20k-client.nro\` and launch Homebrew Menu in application mode (hold **R** while starting a game). See [switch/README.en.md](https://github.com/YuriPlanet/vera20k-shell/blob/$GITHUB_SHA/switch/README.en.md).
+
+          To verify its build provenance: \`gh attestation verify <nro> --repo $GITHUB_REPOSITORY\`
+          EOF
+          gh release create "$TAG" dist/vera20k-*.nro --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "VERA20K $VERSION for Nintendo Switch" --notes-file notes.md "${flags[@]}"

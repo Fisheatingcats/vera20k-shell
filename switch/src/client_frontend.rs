@@ -62,13 +62,24 @@ fn run() -> Result<i32> {
     unsafe {
         platform_fps_start();
     }
-    let event_loop = winit::event_loop::EventLoop::new()?;
-    event_loop.listen_device_events(winit::event_loop::DeviceEvents::Never);
-    #[cfg(feature = "gpu")]
-    let mode = AppLaunchMode::Spawn(Default::default());
-    #[cfg(not(feature = "gpu"))]
-    let mode = AppLaunchMode::Interactive(Default::default());
-    let status = vera20k::entry::run_with_loop(mode, false, event_loop)?;
+    // Horizon's hbloader gives the main thread only a 1 MiB stack, which
+    // overflows during App::accept_initialization_step. Run the shared client
+    // on an 8 MiB stack to match desktop defaults.
+    let status = std::thread::Builder::new()
+        .name("vera20k-client".to_owned())
+        .stack_size(8 * 1024 * 1024)
+        .spawn(|| -> Result<i32> {
+            let event_loop = winit::event_loop::EventLoop::new()?;
+            event_loop.listen_device_events(winit::event_loop::DeviceEvents::Never);
+            #[cfg(feature = "gpu")]
+            let mode = AppLaunchMode::Spawn(Default::default());
+            #[cfg(not(feature = "gpu"))]
+            let mode = AppLaunchMode::Interactive(Default::default());
+            vera20k::entry::run_with_loop(mode, false, event_loop)
+        })
+        .context("spawn client thread with 8 MiB stack")?
+        .join()
+        .map_err(|_| anyhow::anyhow!("client thread panicked"))??;
     #[cfg(feature = "gpu")]
     {
         let frames = unsafe { platform_present_count() };

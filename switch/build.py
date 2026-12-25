@@ -132,12 +132,15 @@ def stage_compiler(project):
     lock = library / "Cargo.lock"
     original = (installed / lock).read_text()
     old = next(p for p in tomllib.loads(original)["package"] if p["name"] == "libc")
-    if old["version"] != "0.2.189":
-        raise SystemExit("Unexpected rust-src libc version")
-    pin = "\n".join(f'{key} = "{old[key]}"' for key in ("name", "version", "source", "checksum"))
-    if original.count(pin) != 1:
-        raise SystemExit("Unexpected rust-src lockfile")
-    (copy / lock).write_text(original.replace(pin, 'name = "libc"\nversion = "0.2.190"'))
+    if old["version"] == "0.2.190":
+        (copy / lock).write_text(original)
+    elif old["version"] == "0.2.189":
+        pin = "\n".join(f'{key} = "{old[key]}"' for key in ("name", "version", "source", "checksum"))
+        if original.count(pin) != 1:
+            raise SystemExit("Unexpected rust-src lockfile")
+        (copy / lock).write_text(original.replace(pin, 'name = "libc"\nversion = "0.2.190"'))
+    else:
+        raise SystemExit(f"Unexpected rust-src libc version: {old['version']}")
 
 
 def native_env(sdk):
@@ -208,7 +211,7 @@ def package(sdk, mode, profile, objects):
     check_elf(elf, mode)
     nacp = WORK / f"{artifact}.nacp"
     suffix = " Profile" if profile else "" if mode == "client" else f" {mode.upper()} Probe"
-    version = tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
+    version = os.environ.get("VERA_SWITCH_VERSION") or tomllib.loads((ROOT / "Cargo.toml").read_text())["package"]["version"]
     run(sdk / "tools/bin/nacptool", "--create", "VERA20K" + suffix, "VERA20K", version, nacp)
     dist = ROOT / "dist"
     dist.mkdir(exist_ok=True)

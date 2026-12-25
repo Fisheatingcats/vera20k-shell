@@ -73,7 +73,7 @@ impl SwitchMatch {
                 .values()
                 .find(|entity| {
                     entity.owner() == owner
-                        && !entity.in_limbo()
+                        && !sim.entities().in_limbo(entity.stable_id())
                         && sim
                             .object_type(entity.type_ref(), rules)
                             .and_then(|object| object.deploys_into.as_deref())
@@ -103,7 +103,7 @@ impl SwitchMatch {
         };
         sim.entities().values().any(|entity| {
             entity.owner() == owner
-                && !entity.in_limbo()
+                && !sim.entities().in_limbo(entity.stable_id())
                 && entity.building_online()
                 && sim
                     .object_type(entity.type_ref(), rules)
@@ -228,16 +228,7 @@ mod tests {
             0
         );
         assert_eq!(game.advance(Duration::from_millis(1)).unwrap(), 1);
-        assert!(
-            game.scenario
-                .sim()
-                .entities()
-                .get(id)
-                .unwrap()
-                .seldom
-                .selection
-                .is_selected()
-        );
+        assert!(game.scenario.sim().entities().is_selected(id));
         let before = game.scenario.sim().entities().get(id).unwrap().position;
         assert!(game.issue(Command::Move {
             entity_id: id,
