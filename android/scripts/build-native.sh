@@ -34,6 +34,10 @@ features=()
 if [[ $profile == shipping ]]; then
   # An unstripped Rust .so is commonly 100 MB+.
   export CARGO_PROFILE_SHIPPING_STRIP=symbols
+  # Fat LTO of the whole game no longer fits a 16 GiB hosted runner: the link
+  # runs out of memory and the runner shuts down. The desktop release links its
+  # ARM64 Linux build the same way.
+  export CARGO_PROFILE_SHIPPING_LTO=thin
   features=(--no-default-features)
 fi
 

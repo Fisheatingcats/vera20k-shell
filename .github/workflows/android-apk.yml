@@ -99,7 +99,7 @@ jobs:
         run: |
           # Keep Gradle and Kotlin out of background daemons: org.gradle.jvmargs
           # grants up to 4 GiB, and leaving both JVMs resident starves the
-          # shipping fat-LTO link below on 16 GiB hosted runners.
+          # shipping link below on 16 GiB hosted runners.
           ./android/gradlew -p android --no-daemon \
             -Pkotlin.compiler.execution.strategy=in-process \
             "-PveraVersionCode=$VERSION_CODE" \
