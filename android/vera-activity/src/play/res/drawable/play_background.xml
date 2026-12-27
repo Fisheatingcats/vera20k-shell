@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Full-bleed deep crimson base for adaptive icon parallax -->
+    <path
+        android:fillColor="#58121E"
+        android:pathData="M0,0H108V108H0Z" />
+
+    <!-- Directional faceted outer planes (distinct from circular radar motif) -->
+    <path
+        android:fillColor="#761B2A"
+        android:pathData="M0,0L108,0L54,54Z" />
+    <path
+        android:fillColor="#611421"
+        android:pathData="M0,0L54,54L0,108Z" />
+    <path
+        android:fillColor="#490E18"
+        android:pathData="M108,0L108,108L54,54Z" />
+    <path
+        android:fillColor="#31070E"
+        android:pathData="M0,108L54,54L108,108Z" />
+
+    <!-- Chamfered octagonal bezel inside the 66dp safe zone (max radius 31.4dp) -->
+    <path
+        android:fillColor="#26050A"
+        android:pathData="M42,25L66,25L83,42L83,66L66,83L42,83L25,66L25,42Z" />
+    <path
+        android:fillColor="#912536"
+        android:pathData="M33.5,74.5L25,66L25,42L42,25L66,25L74.5,33.5Z" />
+
+    <!-- Calm dark crimson center plate for high white/blue emblem contrast at 48dp -->
+    <path
+        android:fillColor="#420B14"
+        android:pathData="M43,28L65,28L80,43L80,65L65,80L43,80L28,65L28,43Z" />
+</vector>

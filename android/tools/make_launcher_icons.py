@@ -35,6 +35,7 @@ from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parents[2]
 RES = ROOT / "android/vera-activity/src/main/res"
+DIRECT_RES = ROOT / "android/vera-activity/src/direct/res"
 ENGINE = Path(os.environ.get("VERA_ENGINE_DIR") or ROOT.parent / "vera20k").resolve()
 
 # Android's launcher icon densities, in dp.
@@ -239,7 +240,7 @@ def square_icon(name: str, path: Path) -> str:
     the colour's resource line."""
     source = Image.open(path).convert("RGBA")
     for density, factor in DENSITIES.items():
-        folder = RES / f"mipmap-{density}"
+        folder = DIRECT_RES / f"mipmap-{density}"
         folder.mkdir(parents=True, exist_ok=True)
 
         legacy = render(source, round(LEGACY_DP * factor))

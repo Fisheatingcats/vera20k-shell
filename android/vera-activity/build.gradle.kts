@@ -67,6 +67,18 @@ android {
     if (sharedPreview) {
         packaging.jniLibs.excludes.add("**/libvera20k_mappic.so")
     }
+
+    // Keep the retail icon out of the Play bundle, including all density
+    // variants. Both launcher component names must survive an upgrade.
+    buildTypes {
+        create("play") {
+            initWith(getByName("release"))
+        }
+    }
+    for (type in listOf("debug", "release")) {
+        sourceSets.getByName(type).res.srcDir("src/direct/res")
+    }
+
     sourceSets.getByName("main").jniLibs.srcDir("src/main/jniLibs")
     // The packaged map and terrain live in the engine checkout's data/. The Gradle
     // settings name the checkout: gradle.extra["veraEngineDir"], a File.

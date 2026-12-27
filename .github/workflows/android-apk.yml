@@ -30,6 +30,10 @@ on:
         description: Build an unsigned release APK for the signing job
         type: boolean
         required: true
+      include_play:
+        description: Check a Play bundle against the same release APK
+        type: boolean
+        default: false
       version_code:
         description: Android versionCode for this release build
         type: string
@@ -75,7 +79,7 @@ jobs:
           persist-credentials: false
 
       - name: Release tooling tests
-        run: python3 -m unittest android/release/test_apk.py
+        run: python3 -m unittest android/release/test_apk.py android/release/test_play.py
 
       - name: Set up JDK 17
         run: |
@@ -177,6 +181,7 @@ jobs:
         env:
           VERSION_CODE: ${{ inputs.version_code }}
           STAMP: ${{ inputs.stamp }}
+          INCLUDE_PLAY: ${{ inputs.include_play }}
         run: |
           set -euo pipefail
           test "$VERSION_CODE" = "$(python3 android/release/apk.py version-code "$STAMP")"
@@ -191,15 +196,45 @@ jobs:
           sed -e "s/@VERSION@/$version/g" -e "s/@BUILD@/$STAMP/g" \
             -e "s/@COMMIT@/$engine_commit/g" -e "s/@SHELL_COMMIT@/$GITHUB_SHA/g" \
             android/release/README.txt.in > "$assets/README.txt"
+          tasks=(:app:assembleRelease)
+          if [ "$INCLUDE_PLAY" = true ]; then
+            tasks+=(:app:bundlePlay :vera-activity:testPlayUnitTest)
+          fi
           ./android/gradlew -p android --no-daemon \
             -Pkotlin.compiler.execution.strategy=in-process \
-            "-PveraVersionCode=$VERSION_CODE" :app:assembleRelease
+            "-PveraVersionCode=$VERSION_CODE" "${tasks[@]}"
           apk=android/app/build/outputs/apk/release/app-release-unsigned.apk
           python3 android/release/apk.py check-unsigned "$apk" --version "$version" --version-code "$VERSION_CODE"
           unzip -tq "$apk" assets/LICENSE-GPL assets/LEGAL.md assets/LEGAL-android.md \
             assets/THIRD_PARTY_LICENSES.html assets/NOTICE-Android assets/README.txt \
             assets/LICENSES/KratosPP.txt
           mv "$apk" vera20k-android-arm64-unsigned.apk
+
+      - name: Validate the unsigned Play bundle against the direct APK
+        if: inputs.release && inputs.include_play
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          tool="$RUNNER_TEMP/bundletool.jar"
+          curl --fail --silent --show-error --location --retry 3 -o "$tool" \
+            https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar
+          echo "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29  $tool" | sha256sum --check
+          bundle=android/app/build/outputs/bundle/play/app-play.aab
+          llvm_nm="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          python3 android/release/check_play.py "$bundle" --apk vera20k-android-arm64-unsigned.apk --nm "$llvm_nm" \
+            --bundletool "$tool" --version "$VERSION" --version-code "$VERSION_CODE"
+          mv "$bundle" "vera20k-$VERSION-android-arm64-$VERSION_CODE-unsigned.aab"
+
+      # The APK signing and release jobs only consume the android-unsigned artifact.
+      - name: Keep the Play bundle separate from the public APK release
+        if: inputs.release && inputs.include_play
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-play-unsigned
+          path: vera20k-*-android-arm64-*-unsigned.aab
+          if-no-files-found: error
 
       - name: Test release signing with a disposable certificate
         if: inputs.release && github.event_name == 'pull_request'

@@ -27,9 +27,10 @@ them) before distributing.**
 
 ## Electronic Arts' game art
 
-The retail red-star launcher icon
-(`android/vera-activity/src/main/res/mipmap-*/ic_launcher_retail*.png`) shows
+The direct APK's retail red-star launcher icon
+(`android/vera-activity/src/direct/res/mipmap-*/ic_launcher_retail*.png`) shows
 Electronic Arts' game art and is separate from VERA20K's own branding and art.
+The Google Play build uses VERA20K branding for both launcher icons.
 Command & Conquer, Red Alert and Yuri's Revenge are trademarks of Electronic
 Arts Inc. VERA20K is not affiliated with or endorsed by Electronic Arts.
 

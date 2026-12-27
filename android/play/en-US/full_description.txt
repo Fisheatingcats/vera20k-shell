@@ -1,0 +1,15 @@
+VERA20K is a free, independent strategy game engine. You need your own copy of Command & Conquer Red Alert 2: Yuri’s Revenge 1.001. The original game is sold separately.
+
+Build a base, gather ore and command your forces with touch controls. Play a skirmish against the computer or host a private online match. Friends on Android and desktop can join when everyone uses the same VERA20K multiplayer build and compatible game files. You can play online as a guest.
+
+Getting started
+
+1. Copy your installed Yuri’s Revenge folder or a ZIP of that folder to your Android device. The folder should contain ra2.mix and ra2md.mix.
+2. Open VERA20K and choose Import Game Files. Select the folder or ZIP.
+3. When the copy finishes, quit and reopen VERA20K to play.
+
+The import needs space for a second copy of the game files. VERA20K reads the folder or ZIP you select and keeps its own copy. Install updates without uninstalling the app. Uninstalling removes imported files and local saves.
+
+You need a 64-bit ARM phone or tablet with Android 8.0 or later and Vulkan support.
+
+EA has not endorsed and does not support this product. Command & Conquer, Red Alert and Yuri’s Revenge are trademarks of Electronic Arts Inc.

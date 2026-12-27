@@ -1285,8 +1285,8 @@ class VeraActivity : GameActivity() {
     /** The app switcher's picture and label for the chosen icon. */
     private fun updateTaskDescription(veraIcon: Boolean) {
         // The adaptive icon is an XML drawable, which decodes to no bitmap, so
-        // the picture is its foreground PNG: the red star, or the VERA emblem
-        // without its radar background.
+        // the picture is its foreground PNG. Play uses the VERA emblem for
+        // both entries, and the direct APK also offers the retail icon.
         val icon = BitmapFactory.decodeResource(
             resources,
             if (veraIcon) {

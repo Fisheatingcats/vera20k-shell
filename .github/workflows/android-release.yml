@@ -18,6 +18,10 @@ on:
         description: Engine release tag to package (vX.Y.Z, or a dev build's vX.Y.Z-YYYYMMDD-HHMMSS)
         type: string
         required: true
+      include_play:
+        description: Also build an unsigned Google Play bundle as a separate workflow artifact
+        type: boolean
+        default: false
   pull_request:
     paths:
       - '.github/workflows/android-release.yml'
@@ -125,6 +129,7 @@ jobs:
       # The exact commit prepare resolved, so a moved tag cannot change the bytes.
       engine_ref: ${{ needs.prepare.outputs.engine_commit }}
       release: true
+      include_play: ${{ github.event_name == 'pull_request' || inputs.include_play }}
       version_code: ${{ needs.prepare.outputs.code }}
       stamp: ${{ needs.prepare.outputs.stamp }}
 

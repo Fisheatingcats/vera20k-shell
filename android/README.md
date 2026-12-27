@@ -1,8 +1,10 @@
 # Android shell
 
-The stand-alone VERA20K APK (`org.vera20k`). The engine's
+The stand-alone VERA20K APK and Google Play bundle (`org.vera20k`). The engine's
 [Android notes](https://github.com/YuriPlanet/vera20k/blob/main/docs/en/android.md)
 describe how the port works; this file covers building and releasing the app.
+See [Google Play preparation](play/README.md) for the unsigned bundle,
+store listing drafts, signing decisions and device checks.
 
 ## Layout
 
@@ -11,7 +13,8 @@ describe how the port works; this file covers building and releasing the app.
 | `vera-activity/` | The Kotlin runtime as a library module (`com.android.library`, namespace `org.vera20k`): `VeraActivity`, the touch HUD, the helpers and their JVM tests, the resources, the manifest entries with `android:process="${veraGameProcess}"`, and `src/main/jniLibs/`, where the engine's shared native library lands (generated, git-ignored). It also packages the engine's `data/Maps` and `data/Terrain`. |
 | `app/` | The installable application over `:vera-activity`: `applicationId` `org.vera20k`, the version, the launcher-icon activity aliases, signing, the ABI list, and `src/release/assets/NOTICE-Android`. |
 | `scripts/build-native.sh` | Builds `libvera20k_android.so` with cargo-ndk in the engine checkout, into `vera-activity/src/main/jniLibs`. |
-| `release/` | The release signer and verifier (`apk.py`, the official certificate's SHA-256 in `certificate.sha256`, its test), the cargo-about notices configuration, and the APK's README template. |
+| `release/` | The release signer and verifier (`apk.py`, the official certificate's SHA-256 in `certificate.sha256`), the Play bundle check (`check_play.py`), their tests, the cargo-about notices configuration, and the APK's README template. |
+| `play/` | Google Play preparation and the English store listing drafts. |
 | `tools/` | Launcher-icon generator and on-device regression scripts. |
 
 The engine checkout is found the same way everywhere: `-PveraEngineDir` (Gradle
@@ -86,6 +89,10 @@ official build on an ARM64 device (fresh install, game-file import, a match, an
 update that keeps imported files and a save), then publish it with
 `gh release edit <tag> -R YuriPlanet/vera20k-shell --draft=false --latest`.
 
+Add `-f include_play=true` to also build an unsigned Google Play bundle with the
+same version and versionCode. It stays a workflow artifact, `android-play-unsigned`,
+and never reaches the release page. The APK is still signed and released as above.
+
 `android-apk.yml` also runs daily against engine `main`, with a license check
 of the Android crate's dependencies, so a break shows up before a release.
 
@@ -104,7 +111,9 @@ With a debug build on a device and `adb` on `PATH`:
 
 ## Launcher icons
 
-`python android/tools/make_launcher_icons.py` (Pillow) renders both launcher
-icons from the engine's `.github/release/icon.png` and
-`src/app/title_bar_logo@2x.png` into `vera-activity/src/main/res`. See
+`python android/tools/make_launcher_icons.py` (Pillow) renders the shared VERA
+icon from the engine's `src/app/title_bar_logo@2x.png` into `vera-activity/src/main/res`.
+The optional retail PNGs from `.github/release/icon.png` go into `src/direct/res`
+for debug and direct release APKs only. Play uses the same launcher entries
+with the VERA emblem on radar or crimson backgrounds. See
 [LEGAL.md](../LEGAL.md) for what may be done with them.

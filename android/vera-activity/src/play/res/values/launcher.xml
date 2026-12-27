@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- A player can have only LauncherRetail enabled when updating from
+         the APK. Give it the VERA emblem on deep crimson instead of radar. -->
+    <item type="mipmap" name="ic_launcher_retail_foreground">@mipmap/ic_launcher_vera_foreground</item>
+    <color name="ic_launcher_retail_background">#58121E</color>
+</resources>

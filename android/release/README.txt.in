@@ -5,9 +5,10 @@ Revenge. You need your own copy of Yuri's Revenge 1.001, for example from
 The Ultimate Collection on Steam or the EA app.
 
 GETTING STARTED
-Open the ARM64 APK on your phone or tablet. On first launch, choose Import
-Game Files and select your Yuri's Revenge folder. To update an official
-installation and keep your files, open the newer release APK.
+On first launch, choose Import Game Files and select your Yuri's Revenge
+folder or a ZIP of it. Once the copy finishes, close and reopen VERA20K.
+Install updates through the same channel you used to install the game.
+Uninstalling deletes the app's local files, including imports and saves.
 
 REQUIREMENTS
   A 64-bit ARM device with Android 8.0 or later and Vulkan support.
@@ -15,8 +16,8 @@ REQUIREMENTS
 This is early software: expect missing features and differences from the
 original game. Report them at https://github.com/YuriPlanet/vera20k/issues
 
-Official Android APKs are at https://github.com/YuriPlanet/vera20k-shell/releases.
-To verify the APK's build provenance, run:
+For APKs from https://github.com/YuriPlanet/vera20k-shell/releases,
+verify the download's build provenance with
 gh attestation verify <apk> --repo YuriPlanet/vera20k-shell
 
 Copyright 2026 Halvor Nikolai Rusten and VERA20k contributors.
@@ -39,8 +40,8 @@ THIRD_PARTY_LICENSES.html lists the open-source Rust libraries it includes and
 their licenses; NOTICE-Android lists the Java and Kotlin libraries.
 
 Command & Conquer, Red Alert and Yuri's Revenge are trademarks of Electronic
-Arts Inc. The retail launcher icon, Red Alert 2's red star, is game art owned
-by Electronic Arts. The bundled ice and shoreline artwork from Tiberian Sun:
+Arts Inc. Only the direct APK includes the optional red-star launcher icon,
+which belongs to Electronic Arts. The bundled ice and shoreline artwork from Tiberian Sun:
 Firestorm is included with permission and belongs to Electronic Arts.
 VERA20k's licenses do not grant separate reuse rights for that artwork.
 VERA20k is not affiliated with or endorsed by Electronic Arts.
