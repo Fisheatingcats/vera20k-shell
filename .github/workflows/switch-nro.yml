@@ -1,0 +1,289 @@
+name: Nintendo Switch Homebrew NRO
+
+# Builds the stand-alone homebrew NRO from this repository's switch/ and an
+# engine checkout (YuriPlanet/vera20k at engine_ref) using public devkitPro
+# devkitA64, libnx, portlibs, and the localized Switch NVK archive. No
+# proprietary SDK files, console keys, or game assets are used.
+on:
+  workflow_dispatch:
+    inputs:
+      engine_ref:
+        description: Engine branch, tag or commit to build against
+        type: string
+        default: main
+  pull_request:
+    paths:
+      - 'switch/**'
+      - '.github/workflows/switch-nro.yml'
+  # Daily against engine main so an API or dependency drift shows up promptly
+  # rather than when a release is packaged.
+  schedule:
+    - cron: '0 20 * * *'
+  workflow_call:
+    inputs:
+      engine_ref:
+        description: Engine commit to build against
+        type: string
+        required: true
+      release:
+        description: Package a release-named NRO artifact
+        type: boolean
+        required: true
+      version:
+        description: Engine version embedded in the NRO NACP metadata
+        type: string
+        required: false
+        default: ''
+      filename:
+        description: Output filename for a release build
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: switch-nro-${{ inputs.release && github.run_id || format('{0}-{1}', github.ref, inputs.engine_ref || 'main') }}
+  cancel-in-progress: ${{ !inputs.release }}
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: YuriPlanet/vera20k
+          ref: ${{ inputs.engine_ref || 'main' }}
+          path: engine
+          persist-credentials: false
+
+      - name: Switch tooling unit tests
+        working-directory: switch
+        run: python3 -m unittest discover -s tests
+
+      - name: Switch C host unit tests
+        working-directory: switch
+        run: |
+          set -euo pipefail
+          mkdir -p target/host-tests
+          for name in memory perf fps_report storage thread_reap; do
+            cc -std=gnu2x -Wall -Wextra -Werror -Itests/include "tests/${name}_test.c" -o "target/host-tests/$name"
+          done
+          target/host-tests/memory
+          target/host-tests/perf
+          target/host-tests/storage
+          target/host-tests/thread_reap
+          for mode in local start retry session-limit stale-magic publish publish-offset; do
+            target/host-tests/fps_report "$mode"
+          done
+
+      - name: Install Linux audio development headers
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+
+      - name: Restore host Cargo cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src
+            switch/target/switch-build/host/target
+          key: switch-host-${{ hashFiles('switch/Cargo.lock') }}
+          restore-keys: |
+            switch-host-
+
+      - name: Host probe and storage regression tests
+        env:
+          VERA_ENGINE_DIR: ${{ github.workspace }}/engine
+        run: python3 switch/build.py --host-test
+
+  build-nro:
+    needs: host-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      BEVY_HORIZON_COMMIT: '3eac779b232ee47cd0eb957676c64386ac7b0f1d'
+      MESA_SWITCH_COMMIT: '606441c90e459028a50fca352daebfc20211f890'
+      RUST_NIGHTLY: 'nightly-2026-10-04'
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout engine
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: YuriPlanet/vera20k
+          ref: ${{ inputs.engine_ref || 'main' }}
+          path: engine
+          persist-credentials: false
+
+      - name: Checkout pinned bevy-horizon sources
+        run: |
+          set -euo pipefail
+          git clone https://github.com/JohnUzoka/bevy-horizon.git target/bevy-horizon
+          git -C target/bevy-horizon checkout --detach "$BEVY_HORIZON_COMMIT"
+
+      - name: Restore cached Switch NVK archive
+        id: nvk-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/bevy-horizon/nvk
+          key: switch-nvk-3eac779b232e-606441c90e45-${{ hashFiles('switch/third_party/mesa-switch-graphics-ubo.patch') }}
+
+      - name: Build and localize Switch NVK on cache miss
+        if: steps.nvk-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          git clone https://github.com/danfromtico/mesa-switch.git target/mesa-switch
+          git -C target/mesa-switch checkout --detach "$MESA_SWITCH_COMMIT"
+          cp switch/third_party/mesa-switch-graphics-ubo.patch \
+            target/bevy-horizon/patches/mesa-switch/0025-vera-graphics-ubo.patch
+          # Use pre-installed devkitpro/devkita64 packages whenever present to
+          # avoid redundant pkg.devkitpro.org requests from CI runners.
+          docker build -t bevy-horizon-toolchain:local -f - target/bevy-horizon <<'EOF'
+          FROM docker.io/devkitpro/devkita64:latest
+          RUN missing=""; \
+              for pkg in devkitA64 libnx switch-tools switch-mesa switch-libexpat switch-libzstd switch-zlib; do \
+                dkp-pacman -Q "$pkg" >/dev/null 2>&1 || missing="$missing $pkg"; \
+              done; \
+              if [ -n "$missing" ]; then \
+                dkp-pacman -Syu --noconfirm $missing && dkp-pacman -Scc --noconfirm; \
+              fi
+          ENV RUSTUP_HOME=/usr/local/rustup \
+              CARGO_HOME=/usr/local/cargo \
+              PATH=/usr/local/cargo/bin:/opt/devkitpro/devkitA64/bin:/opt/devkitpro/tools/bin:$PATH \
+              DEVKITPRO=/opt/devkitpro \
+              DEVKITARM=/opt/devkitpro/devkitA64
+          ARG RUST_NIGHTLY=nightly-2026-10-04
+          RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y \
+                  --default-toolchain "$RUST_NIGHTLY" --component rust-src,llvm-tools-preview && \
+              mv "$RUSTUP_HOME/toolchains/$RUST_NIGHTLY-x86_64-unknown-linux-gnu" \
+                 "$RUSTUP_HOME/toolchains/nightly-x86_64-unknown-linux-gnu" && \
+              rm -f "$RUSTUP_HOME/update-hashes/$RUST_NIGHTLY-x86_64-unknown-linux-gnu" && \
+              rustup default nightly && \
+              rustc -vV
+          WORKDIR /workspace
+          EOF
+          (
+            cd target/bevy-horizon
+            JOBS="$(nproc)" scripts/build_nvk.sh "$PWD/../mesa-switch"
+            scripts/localize_nvk.sh
+          )
+          sudo rm -rf target/mesa-switch
+          sudo chown -R "$(id -u):$(id -g)" target/bevy-horizon/nvk
+          docker rmi -f bevy-horizon-nvk:local bevy-horizon-toolchain:local || true
+          docker builder prune -af || true
+
+      - name: Save Switch NVK archive to cache
+        if: steps.nvk-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/bevy-horizon/nvk
+          key: switch-nvk-3eac779b232e-606441c90e45-${{ hashFiles('switch/third_party/mesa-switch-graphics-ubo.patch') }}
+
+      - name: Set up Rust nightly toolchain for Horizon
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: nightly-2026-10-04
+          components: rust-src
+
+      - name: Restore Cargo registry cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src
+          key: switch-cargo-${{ hashFiles('switch/Cargo.lock', 'switch/Horizon.lock') }}
+          restore-keys: |
+            switch-cargo-
+
+      - name: Stage devkitPro SDK from official devkitA64 image
+        run: |
+          set -euo pipefail
+          docker pull docker.io/devkitpro/devkita64:latest
+          cid=$(docker run -d docker.io/devkitpro/devkita64:latest bash -euo pipefail -c '
+            missing=""
+            for pkg in devkitA64 libnx switch-tools switch-mesa switch-mbedtls switch-libexpat switch-libzstd switch-zlib; do
+              dkp-pacman -Q "$pkg" >/dev/null 2>&1 || missing="$missing $pkg"
+            done
+            if [ -n "$missing" ]; then
+              dkp-pacman -Syu --noconfirm $missing
+            fi
+          ')
+          docker wait "$cid" | grep -qx 0
+          sudo rm -rf /opt/devkitpro
+          sudo mkdir -p /opt/devkitpro
+          for sub in devkitA64 libnx portlibs tools; do
+            sudo docker cp "$cid:/opt/devkitpro/$sub" "/opt/devkitpro/$sub"
+          done
+          docker rm "$cid"
+          test -f /opt/devkitpro/libnx/include/switch.h
+          test -f /opt/devkitpro/portlibs/switch/lib/libmbedtls.a
+
+      - name: Build and verify Switch client NRO
+        env:
+          DEVKITPRO: /opt/devkitpro
+          VERA_ENGINE_DIR: ${{ github.workspace }}/engine
+          VERA_SWITCH_UPSTREAM: ${{ github.workspace }}/target/bevy-horizon
+          VERA_SWITCH_NVK_LIB: ${{ github.workspace }}/target/bevy-horizon/nvk/lib
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_FILENAME: ${{ inputs.filename }}
+          RELEASE: ${{ inputs.release }}
+        run: |
+          set -euo pipefail
+          python3 -m venv target/venv
+          . target/venv/bin/activate
+          python -m pip install pyelftools==0.33
+          version="$INPUT_VERSION"
+          if [ -z "$version" ]; then
+            version=$(python -c 'import tomllib; print(tomllib.load(open("engine/Cargo.toml", "rb"))["package"]["version"])')
+          fi
+          export VERA_SWITCH_VERSION="$version"
+          cd switch
+          python -c 'import build, os; from pathlib import Path; build.stage_project(build.WORK / "host", Path(os.environ["VERA_ENGINE_DIR"]).resolve(), True)'
+          cargo fetch --locked --manifest-path target/switch-build/host/Cargo.toml
+          cache="$(dirname "$(ls "${CARGO_HOME:-$HOME/.cargo}"/registry/cache/index.crates.io-*/wgpu-31.0.1.crate | head -1)")"
+          python build.py --client --crate-cache "$cache"
+          python verify.py --probe client
+          cd ..
+          out_name="${INPUT_FILENAME:-vera20k-switch-client.nro}"
+          mkdir -p dist
+          cp switch/dist/vera20k-client.nro "dist/$out_name"
+          sha256sum "dist/$out_name"
+
+      - name: Upload test NRO
+        if: ${{ !inputs.release }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: dist/vera20k-switch-client.nro
+          archive: false
+          if-no-files-found: error
+
+      - name: Upload release NRO
+        if: inputs.release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: switch-nro
+          path: dist/*.nro
+          if-no-files-found: error

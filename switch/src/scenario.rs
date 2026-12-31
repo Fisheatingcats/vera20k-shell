@@ -71,7 +71,7 @@ pub fn write_interactive_map(directory: &Path) -> Result<std::path::PathBuf, std
 
 #[test]
 fn gpu_scenario_opens_as_an_offline_skirmish() {
-    use vera20k_app_services::app::frontend::cncnet_spawn::{SpawnGame, SpawnRequest};
+    use vera20k_app_services::app::frontend::spawn_ini::{SpawnGame, SpawnRequest};
     let root = std::env::temp_dir().join(format!("vera20k-gpu-{}", std::process::id()));
     std::fs::create_dir(&root).unwrap();
     prepare(&root).unwrap();

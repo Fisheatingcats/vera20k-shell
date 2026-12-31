@@ -1,6 +1,6 @@
 # Building the Switch homebrew shell
 
-Clone the [VERA20K engine](https://github.com/YuriPlanet/vera20k) beside this repository. The shell requires the Horizon support in [engine PR #6198](https://github.com/YuriPlanet/vera20k/pull/6198). The lockfiles were checked against engine commit `df7c87098be31ce42daf9d34d51aa28694f515e6`.
+Clone the [VERA20K engine](https://github.com/YuriPlanet/vera20k) beside this repository. The lockfiles were checked against engine commit `ecf6c1dad2`.
 
 Run commands from `vera20k-shell/switch` with Python 3.12+, Git, patch and rustup installed. Set `VERA_ENGINE_DIR` to an absolute path for another checkout of that revision.
 
